@@ -50,7 +50,8 @@ You can run the world with no key in disconnected/demo mode, but model-driven de
 | `ORBIT_MODEL` | `gpt-6-luna` | Model name accessible to your API project |
 | `ORBIT_DECISIONS_PER_TICK` | `2` | How many separate residents receive a model turn per cycle |
 | `ORBIT_AI_CONCURRENCY` | `2` | Maximum concurrent resident requests |
-| `ORBIT_TICK_SECONDS` | `20` | Real seconds per simulation cycle |
+| `ORBIT_TICK_SECONDS` | `3` | Real seconds per movement / world update |
+| `ORBIT_AI_INTERVAL_TICKS` | `7` | World updates between AI batches (default AI cadence ≈ 21 seconds) |
 | `ORBIT_DB_PATH` | `./data/orbit.sqlite3` | SQLite database file location |
 
 Each AI turn is a billable model request. With 250 agents, cost and rate limits matter. ORBIT staggers residents through a rotating queue instead of sending 250 requests every tick. Raise the number of AI decisions per tick only after checking your model pricing and rate limits.

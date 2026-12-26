@@ -40,7 +40,8 @@ function renderWorld(world){
  $("memoryProgress").textContent=memory+" / "+world.residents.length;
  $("memoryBar").style.width=(memory/Math.max(1,world.residents.length)*100)+"%";
  $("pauseBtn").textContent=world.running?"Ⅱ Pause":"▶ Resume";
- $("mapLiveText").textContent=world.running?"WORLD SIMULATION ACTIVE":"WORLD SIMULATION PAUSED";
+ const walkingNow=world.residents.filter(p=>p.is_moving).length;
+ $("mapLiveText").textContent=world.running?("WORLD LIVE · "+walkingNow+" RESIDENTS MOVING"):"WORLD SIMULATION PAUSED";
  $("connectionStatus").textContent="SERVER CONNECTED · "+(connected?"AI READY":"AI NOT CONFIGURED");
  $("directoryCount").textContent=world.residents.length;
  renderMap();renderDistricts();renderDirectory();renderTimeline();renderResident();
@@ -68,7 +69,7 @@ function lookFor(p){
 }
 function drawAvatar(p,x,y,now,selected){
  const n=Number(p.id)||1,look=lookFor(p),phase=n*1.713;
- const status=stateName(p),walking=status==="work"||status==="social";
+ const status=stateName(p),walking=!!p.is_moving;
  const pace=now*.0065+phase,bob=Math.sin(pace)*(walking?2.1:.8);
  const step=Math.sin(pace*1.8)*(walking?3.2:.45);
  const headY=y-12+bob,bodyY=y+3+bob;
@@ -191,5 +192,5 @@ $("chatModal").hidden=true;
 refresh();
 function animate(){renderMap();state.animationFrame=requestAnimationFrame(animate);}
 state.animationFrame=requestAnimationFrame(animate);
-state.poll=setInterval(refresh,3500);
+state.poll=setInterval(refresh,1000);
 })();

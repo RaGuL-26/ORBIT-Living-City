@@ -31,7 +31,9 @@ except ImportError:
 STATIC = ROOT / "frontend"
 DB_PATH = Path(os.getenv("ORBIT_DB_PATH", str(ROOT / "data" / "orbit.sqlite3")))
 MODEL = os.getenv("ORBIT_MODEL", "gpt-6-luna")
-TICK_SECONDS = max(5, int(os.getenv("ORBIT_TICK_SECONDS", "20")))
+# Movement/world updates and AI thinking run on separate clocks.
+TICK_SECONDS = max(1, int(os.getenv("ORBIT_TICK_SECONDS", "3")))
+AI_INTERVAL_TICKS = max(1, int(os.getenv("ORBIT_AI_INTERVAL_TICKS", "7")))
 AI_DECISIONS_PER_TICK = max(1, min(10, int(os.getenv("ORBIT_DECISIONS_PER_TICK", "2"))))
 AI_CONCURRENCY = max(1, min(5, int(os.getenv("ORBIT_AI_CONCURRENCY", "2"))))
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
@@ -53,7 +55,7 @@ BUILDINGS = [
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 db_lock = asyncio.Lock()
 world_lock = asyncio.Lock()
-world: dict[str, Any] = {"day": 1, "minute": 420, "running": True, "speed": 1, "ai_cursor": 0, "ai_decisions": 0, "last_ai_error": None}
+world: dict[str, Any] = {"day": 1, "minute": 420, "running": True, "speed": 1, "tick_count": 0, "ai_cursor": 0, "ai_decisions": 0, "last_ai_error": None}
 worker_task: asyncio.Task | None = None
 rng = random.Random(20261226)
 
@@ -80,6 +82,7 @@ def db_init() -> None:
         world["minute"] = int(meta.get("minute", 420))
         world["running"] = meta.get("running", "true") == "true"
         world["speed"] = int(meta.get("speed", 1))
+        world["tick_count"] = int(meta.get("tick_count", 0))
         world["ai_cursor"] = int(meta.get("ai_cursor", 0))
         world["ai_decisions"] = int(meta.get("ai_decisions", 0))
         migrate_home_layout(conn)
@@ -192,7 +195,7 @@ def get_events(limit: int = 18) -> list[dict[str, str]]:
 
 
 def store_meta(conn: sqlite3.Connection) -> None:
-    for key in ("day", "minute", "running", "speed", "ai_cursor", "ai_decisions"):
+    for key in ("day", "minute", "running", "speed", "tick_count", "ai_cursor", "ai_decisions"):
         conn.execute("INSERT INTO world_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(world[key]).lower() if isinstance(world[key], bool) else str(world[key])))
 
 
@@ -200,21 +203,59 @@ def clock_text() -> str:
     return f"{world['minute'] // 60:02d}:{world['minute'] % 60:02d}"
 
 
+def set_destination(p: dict[str, Any], state: str, goal: str, destination: list[float] | list[int]) -> None:
+    """Choose where a resident is going without teleporting them there."""
+    p["state"] = state
+    p["goal"] = goal
+    p["destination"] = [float(destination[0]), float(destination[1])]
+    p.setdefault("position", list(p["home"]))
+
+
 def routine(p: dict[str, Any]) -> None:
     hour = world["minute"] // 60
     if p.get("detained_until", 0) > world["day"]:
-        p.update(state="detained", goal="Held while the investigation is reviewed", position=[920, 300])
+        set_destination(p, "detained", "Held while the investigation is reviewed", [920, 300])
     elif hour >= 23 or hour < 6:
-        p.update(state="sleep", goal="Sleeping at home", position=[p["home"][0] + rng.randint(-8, 8), p["home"][1] + rng.randint(-7, 7)])
+        set_destination(p, "sleep", "Sleeping at home", p["home"])
     elif 6 <= hour < 8:
-        p.update(state="home", goal="Getting ready and having breakfast", position=[p["home"][0], p["home"][1]])
+        set_destination(p, "home", "Getting ready and having breakfast", p["home"])
     elif 8 <= hour < 17:
         b = BUILDINGS[3] if p["job"] == "Student" else BUILDINGS[1 + (p["id"] % 2)]
-        p.update(state="work", goal=f"Working as a {p['job'].lower()}", position=[b["x"] + rng.randint(25, b["w"] - 25), b["y"] + rng.randint(35, b["h"] - 20)])
-    elif 17 <= hour < 21 and rng.random() < 0.52:
-        p.update(state="social", goal="Spending time in the neighbourhood", position=[rng.randint(300, 760), rng.randint(260, 430)])
+        destination = [b["x"] + rng.randint(25, b["w"] - 25), b["y"] + rng.randint(35, b["h"] - 20)]
+        set_destination(p, "work", f"Commuting to work · {p['job']}", destination)
+    elif 17 <= hour < 21 and rng.random() < 0.72:
+        set_destination(p, "social", "Heading out to meet people in the neighbourhood", [rng.randint(300, 760), rng.randint(260, 430)])
     else:
-        p.update(state="home", goal="Relaxing at home", position=[p["home"][0], p["home"][1]])
+        set_destination(p, "home", "Heading home to relax", p["home"])
+
+
+def advance_resident_movement(p: dict[str, Any]) -> None:
+    """Walk a resident toward their current destination on every world tick."""
+    position = p.setdefault("position", list(p.get("home", [500, 350])))
+    destination = p.setdefault("destination", list(position))
+    dx = float(destination[0]) - float(position[0])
+    dy = float(destination[1]) - float(position[1])
+    distance = (dx * dx + dy * dy) ** 0.5
+    step = 11.0 * world["speed"]
+    if distance > step:
+        position[0] = float(position[0]) + dx / distance * step
+        position[1] = float(position[1]) + dy / distance * step
+        p["is_moving"] = True
+        return
+
+    position[0], position[1] = float(destination[0]), float(destination[1])
+    p["is_moving"] = False
+    # Once they arrive, residents continue small, local movements instead of standing frozen.
+    if world["tick_count"] % 5 != 0:
+        return
+    state = p.get("state")
+    if state == "social":
+        p["destination"] = [rng.randint(300, 760), rng.randint(260, 430)]
+    elif state == "work":
+        b = BUILDINGS[3] if p["job"] == "Student" else BUILDINGS[1 + (p["id"] % 2)]
+        p["destination"] = [rng.randint(b["x"] + 18, b["x"] + b["w"] - 18), rng.randint(b["y"] + 32, b["y"] + b["h"] - 18)]
+    elif state == "home" and world["tick_count"] % 15 == 0:
+        p["destination"] = [p["home"][0] + rng.randint(-18, 18), p["home"][1] + rng.randint(-15, 15)]
 
 
 def add_memory(p: dict[str, Any], memory: str) -> None:
@@ -319,36 +360,30 @@ async def execute_agent_turn(person_id: int) -> None:
             relation["history"] = relation["history"][-12:]
             target.setdefault("relationships", {}).setdefault(str(p["id"]), {"label": "acquaintance", "trust": 50, "history": []})["label"] = labels[change]
         if action in {"socialize", "help", "reconcile"}:
-            p["state"] = "social"
-            p["position"] = target.get("position", p["position"])
+            set_destination(p, "social", p["goal"], target.get("position", p["position"]))
         elif action == "argue":
             p["stress"] = min(100, p["stress"] + 2)
     if action == "rest":
-        p["state"] = "home"
-        p["goal"] = p["goal"] or "Taking a break at home"
-        p["position"] = p["home"]
+        set_destination(p, "home", p["goal"] or "Taking a break at home", p["home"])
         p["energy"] = min(100, p["energy"] + 7)
     elif action == "work":
         b = BUILDINGS[3] if p["job"] == "Student" else BUILDINGS[1 + (p["id"] % 2)]
-        p["state"] = "work"
-        p["position"] = [b["x"] + b["w"] // 2, b["y"] + b["h"] // 2]
+        set_destination(p, "work", p["goal"], [b["x"] + b["w"] // 2, b["y"] + b["h"] // 2])
         p["money"] += 5
         p["energy"] = max(0, p["energy"] - 2)
     elif action == "socialize":
-        p["state"] = "social"
         if not target:
-            p["position"] = [500, 350]
+            set_destination(p, "social", p["goal"], [500, 350])
     elif action == "shop":
         if p["money"] >= 30:
             p["money"] -= 30
             p["happiness"] = min(100, p["happiness"] + 1)
-            p["state"] = "social"
-            p["position"] = [515, 130]
+            set_destination(p, "social", p["goal"], [515, 130])
     elif action in {"help", "reconcile"}:
-        p["state"] = "social"
+        if not target:
+            set_destination(p, "social", p["goal"], [500, 350])
     elif action == "go_home":
-        p["state"] = "home"
-        p["position"] = p["home"]
+        set_destination(p, "home", p["goal"], p["home"])
     elif action == "report":
         add_memory(p, "I decided to report a concern to the authorities.")
     elif action == "investigate":
@@ -375,10 +410,11 @@ async def execute_agent_turn(person_id: int) -> None:
 
 
 def advance_world() -> list[int]:
-    """Advance needs/routines and return the next residents due for an AI decision."""
+    """Advance movement and needs frequently; schedule AI on its own slower cadence."""
     old_day = world["day"]
     old_hour = world["minute"] // 60
-    world["minute"] += 5 * world["speed"]
+    world["tick_count"] += 1
+    world["minute"] += 1 * world["speed"]
     while world["minute"] >= 1440:
         world["minute"] -= 1440
         world["day"] += 1
@@ -387,27 +423,30 @@ def advance_world() -> list[int]:
     with connect_db() as conn:
         people = load_people(conn)
         for p in people:
-            # Preserve an agent's chosen behaviour between hourly routine boundaries.
             if hour_changed or not p.get("state"):
                 routine(p)
+            advance_resident_movement(p)
             if p["state"] == "sleep":
-                p["energy"] = min(100, p["energy"] + 2.0 * world["speed"])
-                p["stress"] = max(0, p["stress"] - .5 * world["speed"])
+                p["energy"] = min(100, p["energy"] + 0.4 * world["speed"])
+                p["stress"] = max(0, p["stress"] - .1 * world["speed"])
             elif p["state"] == "work":
-                p["energy"] = max(0, p["energy"] - .35 * world["speed"])
-                p["stress"] = min(100, p["stress"] + .12 * world["speed"])
-                p["money"] += 1 * world["speed"]
+                p["energy"] = max(0, p["energy"] - .07 * world["speed"])
+                p["stress"] = min(100, p["stress"] + .024 * world["speed"])
+                p["money"] += 0.2 * world["speed"]
             elif p["state"] == "social":
-                p["energy"] = max(0, p["energy"] - .08 * world["speed"])
-                p["stress"] = max(0, p["stress"] - .15 * world["speed"])
+                p["energy"] = max(0, p["energy"] - .016 * world["speed"])
+                p["stress"] = max(0, p["stress"] - .03 * world["speed"])
             else:
-                p["energy"] = min(100, p["energy"] + .25 * world["speed"])
-                p["stress"] = max(0, p["stress"] - .08 * world["speed"])
-            p["happiness"] = max(0, min(100, p["happiness"] + (0.04 if p["state"] == "social" else 0)))
+                p["energy"] = min(100, p["energy"] + .05 * world["speed"])
+                p["stress"] = max(0, p["stress"] - .016 * world["speed"])
+            p["happiness"] = max(0, min(100, p["happiness"] + (0.01 if p["state"] == "social" else 0)))
             save_person(conn, p)
-        start = world["ai_cursor"] % len(people)
-        selected = [people[(start + i) % len(people)]["id"] for i in range(min(AI_DECISIONS_PER_TICK, len(people)))]
-        world["ai_cursor"] = (start + len(selected)) % len(people)
+
+        selected: list[int] = []
+        if world["tick_count"] % AI_INTERVAL_TICKS == 0:
+            start = world["ai_cursor"] % len(people)
+            selected = [people[(start + i) % len(people)]["id"] for i in range(min(AI_DECISIONS_PER_TICK, len(people)))]
+            world["ai_cursor"] = (start + len(selected)) % len(people)
         store_meta(conn)
         conn.commit()
     return selected
@@ -420,7 +459,7 @@ async def simulation_loop() -> None:
             continue
         async with world_lock:
             selected = await asyncio.to_thread(advance_world)
-        if ai_is_enabled():
+        if ai_is_enabled() and selected:
             semaphore = asyncio.Semaphore(AI_CONCURRENCY)
             async def limited(pid: int) -> None:
                 async with semaphore:
@@ -480,7 +519,9 @@ async def get_state():
     return {
         "day": world["day"], "clock": clock_text(), "running": world["running"], "speed": world["speed"],
         "ai": {"enabled": ai_is_enabled(), "model": MODEL if ai_is_enabled() else None,
-               "decisions_per_tick": AI_DECISIONS_PER_TICK, "last_error": world.get("last_ai_error")},
+               "decisions_per_tick": AI_DECISIONS_PER_TICK,
+               "turn_interval_seconds": TICK_SECONDS * AI_INTERVAL_TICKS,
+               "last_error": world.get("last_ai_error")},
         "metrics": {"population": count, "happiness": average("happiness"), "working": working,
                     "open_cases": open_cases, "trust": average("trust"), "ai_decisions": world["ai_decisions"],
                     "residents_with_memories": memory_count},

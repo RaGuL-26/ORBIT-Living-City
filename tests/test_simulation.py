@@ -14,6 +14,7 @@ def city(tmp_path, monkeypatch):
         "minute": 7 * 60,
         "running": False,
         "speed": 1,
+        "tick_count": 0,
         "ai_cursor": 0,
         "ai_decisions": 0,
         "last_ai_error": None,
@@ -41,7 +42,7 @@ def test_resident_memories_are_bounded(city):
 
 def test_agent_choice_survives_until_next_hour(city):
     person = city.get_person(1)
-    person.update(state="social", goal="Trying to repair a friendship", position=[500, 350])
+    person.update(state="social", goal="Trying to repair a friendship", position=[500, 350], destination=[500, 350])
     with city.connect_db() as conn:
         city.save_person(conn, person)
         conn.commit()
@@ -53,14 +54,14 @@ def test_agent_choice_survives_until_next_hour(city):
 
 
 def test_daily_schedule_changes_at_hour_boundary(city):
-    city.world["minute"] = 7 * 60 + 55
+    city.world["minute"] = 7 * 60 + 59
     person = city.get_person(1)
     person.update(state="home", goal="Breakfast")
     with city.connect_db() as conn:
         city.save_person(conn, person)
         conn.commit()
 
-    city.advance_world()  # 07:55 -> 08:00.
+    city.advance_world()  # 07:59 -> 08:00.
     updated = city.get_person(1)
     assert updated["state"] == "work"
 
@@ -80,3 +81,30 @@ def test_ai_is_explicitly_disabled_without_server_key(city, monkeypatch):
     monkeypatch.setattr(city, "OPENAI_API_KEY", "")
     monkeypatch.setattr(city, "client", None)
     assert city.ai_is_enabled() is False
+
+def test_resident_walks_toward_destination_each_world_tick(city):
+    person = city.get_person(1)
+    person.update(
+        state="work",
+        goal="Walking to work",
+        position=[100.0, 100.0],
+        destination=[200.0, 100.0],
+    )
+    with city.connect_db() as conn:
+        city.save_person(conn, person)
+        conn.commit()
+
+    city.advance_world()
+    updated = city.get_person(1)
+    assert 100.0 < updated["position"][0] < 200.0
+    assert updated["position"][1] == 100.0
+    assert updated["is_moving"] is True
+
+
+def test_ai_turns_are_scheduled_separately_from_movement(city):
+    city.world["tick_count"] = 0
+    assert city.advance_world() == []
+    selected = []
+    for _ in range(city.AI_INTERVAL_TICKS - 1):
+        selected = city.advance_world()
+    assert len(selected) == city.AI_DECISIONS_PER_TICK
