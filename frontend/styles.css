@@ -161,3 +161,19 @@ h1{font-size:clamp(28px,3.1vw,42px);letter-spacing:-.065em}
 .activity-entry.social .feed-quote{border-left-color:#c18bb6;background:linear-gradient(90deg,#30243b,#1b2732);color:#e4d4e6}
 .activity-entry.social .feed-kind{color:#d5a4d0}
 .activity-entry.social .feed-avatar{background:linear-gradient(145deg,#654b78,#34405b);color:#f0dafa}
+
+
+/* ORBIT 0.9 — reveal a resident's ongoing personal plan */
+.resident-life-plan{margin:11px 12px 12px;padding:12px;border:1px solid #31534e;border-radius:10px;background:linear-gradient(145deg,#18312f,#13242d);box-shadow:inset 0 1px #d1fff00b}
+.life-plan-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.life-plan-head label,.life-plan-next small,.life-plan-reason small{color:#82b9a9;font:8px 'DM Mono',monospace;letter-spacing:.1em}
+.life-plan-head span{color:#a8e6ce;font:8px 'DM Mono',monospace}
+.resident-life-plan>p{margin:8px 0 9px;color:#e3efea;font-size:11px;font-weight:700;line-height:1.5}
+.life-plan-track{height:4px;border-radius:9px;background:#293d43;overflow:hidden}
+.life-plan-track i{display:block;height:100%;border-radius:9px;background:linear-gradient(90deg,#4d9f87,#a3e5c7);box-shadow:0 0 9px #78d1ac55;transition:width .3s}
+.life-plan-next{display:grid;gap:4px;margin-top:11px}
+.life-plan-next b{color:#c3d7d6;font-size:10px;line-height:1.45;font-weight:600}
+.life-plan-reason{display:grid;gap:4px;margin-top:10px;padding-top:9px;border-top:1px solid #36514966}
+.life-plan-reason small{color:#8299a0}
+.life-plan-reason span{color:#a9bdc2;font-size:9px;line-height:1.5}
+@media(max-width:650px){.resident-life-plan{margin:9px;padding:10px}}
