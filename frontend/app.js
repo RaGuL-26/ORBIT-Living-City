@@ -1,7 +1,7 @@
 (() => {
 "use strict";
 const $ = (id) => document.getElementById(id);
-const state = { world:null, selected:1, paused:false, speed:1, zoom:1, showMood:false, chatResident:null, district:"All districts", poll:null, visualPositions:{}, animationFrame:0, followId:null, profileCache:{} };
+const state = { world:null, selected:1, paused:false, speed:1, zoom:1, showMood:false, chatResident:null, district:"All districts", poll:null, visualPositions:{}, animationFrame:0, followId:null, profileCache:{}, profileLoading:{} };
 const palette = { home:"#81ddc7", work:"#e9bd75", social:"#ed8e93", sleep:"#81ddc7", detained:"#b7a4f3" };
 const canvas=$("cityMap"), ctx=canvas.getContext("2d");
 const mapLayout={buildings:[
@@ -186,8 +186,12 @@ function renderResidentDeepDive(id){
  root.innerHTML='<section class="profile-section"><div class="profile-heading">PERSONALITY <span>INDIVIDUAL TRAITS</span></div><div class="trait-grid">'+traitHtml+'</div></section><section class="profile-section"><div class="profile-heading">SOCIAL CIRCLE <span>'+ids.length+' KNOWN</span></div><div class="relationship-list">'+relationHtml+'</div></section><section class="profile-section"><div class="profile-heading">RECENT MEMORIES <span>LAST 3</span></div><div class="memory-list">'+memoryHtml+'</div></section><div class="influence-note">You can offer advice or challenge their plans. They still make their own choices.</div>';
 }
 async function loadResidentProfile(id){
+ if(state.profileCache[id]){renderResidentDeepDive(id);return;}
+ if(state.profileLoading[id])return;
+ state.profileLoading[id]=true;
  try{const profile=await api("/api/residents/"+id);state.profileCache[id]=profile;if(state.selected===id)renderResidentDeepDive(id);}
  catch(error){const root=$("residentDeepDive");if(root&&state.selected===id)root.innerHTML='<div class="profile-muted">Could not load this resident’s personal history: '+esc(error.message)+'</div>';}
+ finally{delete state.profileLoading[id];}
 }
 async function thinkResident(p){
  const button=$("thinkResident");if(button)button.disabled=true;
