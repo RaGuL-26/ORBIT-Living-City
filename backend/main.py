@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import random
+import re
 import sqlite3
 import time
 from contextlib import asynccontextmanager
@@ -1291,8 +1292,6 @@ def advance_world() -> list[int]:
     new_hour = world["minute"] // 60
     hour_changed = old_day != world["day"] or old_hour != new_hour
     year_boundary = old_day != world["day"] and world["day"] % WORLD_YEAR_DAYS == 0
-    if year_boundary:
-        world["life_year"] = int(world.get("life_year",1)) + 1
     with connect_db() as conn:
         people = load_people(conn)
         if year_boundary:
