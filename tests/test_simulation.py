@@ -119,11 +119,12 @@ def test_agent_activity_logs_are_persisted_and_summarized(city):
 
     result = asyncio.run(city.get_agent_logs(limit=10))
 
-    assert len(result["items"]) == 2
-    assert result["summary"]["total"] == 2
+    assert len(result["items"]) == 3  # Two agent logs plus the seeded city welcome event.
+    assert result["summary"]["total"] == 3
     assert result["summary"]["requests"] == 1
     assert result["summary"]["decisions"] == 1
     assert result["items"][0]["detail"] == "I should check on my neighbour."
+    assert any(item["category"] == "CITY" for item in result["items"])
 
 
 def test_normalize_decision_accepts_fenced_json_and_clamps_values(city):
