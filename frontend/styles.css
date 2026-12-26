@@ -177,3 +177,12 @@ h1{font-size:clamp(28px,3.1vw,42px);letter-spacing:-.065em}
 .life-plan-reason small{color:#8299a0}
 .life-plan-reason span{color:#a9bdc2;font-size:9px;line-height:1.5}
 @media(max-width:650px){.resident-life-plan{margin:9px;padding:10px}}
+
+/* ORBIT 0.10 — richer low-poly city presentation and camera affordances */
+.map-stage{background:radial-gradient(ellipse at 50% 38%,#3b6c70 0,#1c4249 48%,#0a1c25 100%);border-top:1px solid #b2d9ce12}
+.map-stage canvas{filter:saturate(1.13) contrast(1.06) drop-shadow(0 14px 25px #02090b55);cursor:grab;touch-action:none}
+.map-stage canvas.dragging{cursor:grabbing}
+.map-overlay.top-right{top:11px;right:11px;left:auto}
+.map-overlay.top-right span+span{padding-left:7px;border-left:1px solid #526b70}
+.city-panel{box-shadow:0 22px 60px #0005,0 1px #d5f1e508 inset}
+.map-legend{background:#07151be8;box-shadow:0 7px 22px #0006}

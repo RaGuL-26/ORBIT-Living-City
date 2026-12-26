@@ -5,7 +5,7 @@
 <meta name="theme-color" content="#0a1017"><title>ORBIT — Living City</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/styles.css?v=0.9.0">
+<link rel="stylesheet" href="/styles.css?v=0.10.0">
 </head>
 <body>
 <div class="app-shell">
@@ -38,10 +38,10 @@
     <section class="content-grid">
       <section class="city-panel panel">
         <div class="panel-header">
-          <div><div class="section-kicker">THE LIVING MAP</div><h2>Orbit, isometric view</h2><div class="panel-sub" id="mapCaption">Raised streets · 8 neighbourhoods · live residents</div></div>
+          <div><div class="section-kicker">THE LIVING MAP</div><h2>Orbit, isometric view</h2><div class="panel-sub" id="mapCaption">Layered 3D districts · drag to explore · live residents</div></div>
           <div class="map-tools"><button class="map-tool active" id="mapPeople">◉ People</button><button class="map-tool" id="mapHeat">◌ Mood heat</button><button class="map-tool" id="mapReset">↗ Reset view</button></div>
         </div>
-        <div class="map-stage"><canvas id="cityMap" width="1200" height="760" aria-label="Interactive map of Orbit. Click a resident to inspect them."></canvas><div class="map-overlay top-left"><span class="map-live-dot"></span><span id="mapLiveText">WORLD SIMULATION ACTIVE</span></div><div class="map-overlay bottom-left"><span class="map-coord">ORBIT CITY</span><span class="map-divider"></span><span class="map-coord" id="mapModeLabel">PEOPLE VIEW</span></div><div class="map-overlay map-legend" id="mapLegend"><span><i class="legend-dot home"></i> Home</span><span><i class="legend-dot work"></i> Work</span><span><i class="legend-dot social"></i> Social</span><span><i class="legend-dot detained"></i> Custody</span></div><div class="map-zoom"><button id="zoomIn">+</button><button id="zoomOut">−</button></div><div class="map-tooltip" id="mapTooltip"></div></div>
+        <div class="map-stage"><canvas id="cityMap" width="1200" height="760" aria-label="Interactive map of Orbit. Click a resident to inspect them."></canvas><div class="map-overlay top-left"><span class="map-live-dot"></span><span id="mapLiveText">WORLD SIMULATION ACTIVE</span></div><div class="map-overlay top-right"><span>ISOMETRIC CITY</span><span>DRAG TO PAN · SCROLL TO ZOOM</span></div><div class="map-overlay bottom-left"><span class="map-coord">ORBIT CITY</span><span class="map-divider"></span><span class="map-coord" id="mapModeLabel">PEOPLE VIEW</span></div><div class="map-overlay map-legend" id="mapLegend"><span><i class="legend-dot home"></i> Home</span><span><i class="legend-dot work"></i> Work</span><span><i class="legend-dot social"></i> Social</span><span><i class="legend-dot detained"></i> Custody</span></div><div class="map-zoom"><button id="zoomIn">+</button><button id="zoomOut">−</button></div><div class="map-tooltip" id="mapTooltip"></div></div>
         <div class="district-strip"><div class="district-heading">NEIGHBOURHOODS</div><div class="district-list" id="districts"></div></div>
       </section>
       <aside class="right-column">
@@ -87,5 +87,5 @@
 </div>
 <div class="modal-backdrop" id="chatModal" hidden><section class="chat-modal"><div class="chat-head"><div><div class="section-kicker">ONE-TO-ONE CONVERSATION</div><h2 id="chatTitle">Speak with resident</h2></div><button class="icon-btn" id="closeChat">×</button></div><div class="chat-log" id="chatLog"><div class="chat-system">Speak to this resident directly. They can agree, disagree or question your advice based on their own personality and experiences.</div></div><div class="chat-prompts"><button type="button" data-chat-prompt="What do you want most from life right now?">Ask about their dreams</button><button type="button" data-chat-prompt="How are things with the people closest to you?">Ask about relationships</button><button type="button" data-chat-prompt="I have a suggestion for your future. What would make you consider changing direction?">Discuss a life change</button></div><form id="chatForm" class="chat-form"><input id="chatInput" placeholder="Say something…" maxlength="500" autocomplete="off"><button type="submit" id="sendChat">Send ↗</button></form><div class="chat-note">Replies are generated locally by Ollama on this computer.</div></section></div>
 <div class="toast" id="toast"></div>
-<script src="/app.js?v=0.9.0" defer></script>
+<script src="/app.js?v=0.10.0" defer></script>
 </body></html>

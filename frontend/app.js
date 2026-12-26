@@ -1,7 +1,7 @@
 (() => {
 "use strict";
 const $ = (id) => document.getElementById(id);
-const state = { world:null, selected:1, paused:false, speed:1, zoom:1, showMood:false, chatResident:null, district:"All districts", poll:null, visualPositions:{}, animationFrame:0, followId:null, profileCache:{}, profileLoading:{}, feedItems:[], feedFilter:"all", feedLive:true, feedUnread:0, feedHeadStamp:0, lastFrameTime:0 };
+const state = { world:null, selected:1, paused:false, speed:1, zoom:1, panX:0, panY:0, dragStart:null, dragMoved:false, showMood:false, chatResident:null, district:"All districts", poll:null, visualPositions:{}, animationFrame:0, followId:null, profileCache:{}, profileLoading:{}, feedItems:[], feedFilter:"all", feedLive:true, feedUnread:0, feedHeadStamp:0, lastFrameTime:0 };
 const palette = { home:"#81ddc7", work:"#e9bd75", social:"#ed8e93", sleep:"#81ddc7", detained:"#b7a4f3" };
 const canvas=$("cityMap"), ctx=canvas.getContext("2d");
 const mapLayout={buildings:[
@@ -10,7 +10,9 @@ const mapLayout={buildings:[
  {name:"TECH PARK",x:790,y:85,w:250,h:165,c:"#354f68",type:"work"},
  {name:"UNIVERSITY",x:90,y:425,w:245,h:150,c:"#4d4965",type:"school"},
  {name:"CITY HOSPITAL",x:420,y:445,w:215,h:130,c:"#65464e",type:"hospital"},
- {name:"BOTANIC GARDEN",x:790,y:420,w:245,h:160,c:"#315b4a",type:"park"}
+ {name:"BOTANIC GARDEN",x:790,y:420,w:245,h:160,c:"#315b4a",type:"park"},
+ {name:"POLICE HEADQUARTERS",x:1055,y:72,w:110,h:132,c:"#526d80",type:"police"},
+ {name:"COURTHOUSE",x:1055,y:430,w:110,h:140,c:"#8b806c",type:"courthouse"}
 ]};
 function esc(value){return String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 function toast(message){$("toast").textContent=message;$("toast").style.display="block";clearTimeout(toast.timer);toast.timer=setTimeout(()=>$("toast").style.display="none",2100);}
@@ -54,7 +56,7 @@ function projectPoint(x,y,z=0){
  }
  const dx=(x-centerX)*state.zoom,dy=(y-centerY)*state.zoom;
  // A compact oblique projection: readable isometric depth without a WebGL dependency.
- return [600+dx*.78-dy*.34,380+dx*.18+dy*.48-z*state.zoom];
+ return [600+dx*.78-dy*.34+state.panX,380+dx*.18+dy*.48-z*state.zoom+state.panY];
 }
 function polygon(points,fill,stroke=null,lineWidth=1){
  ctx.beginPath();points.forEach((point,i)=>{if(i===0)ctx.moveTo(point[0],point[1]);else ctx.lineTo(point[0],point[1]);});
@@ -71,60 +73,101 @@ function worldLine(points,color,width=1,dash=[]){
 function drawCuboid(x,y,w,h,height,colors,baseZ=0,details=false){
  const a=projectPoint(x,y,baseZ),b=projectPoint(x+w,y,baseZ),c=projectPoint(x+w,y+h,baseZ),d=projectPoint(x,y+h,baseZ);
  const A=projectPoint(x,y,baseZ+height),B=projectPoint(x+w,y,baseZ+height),C=projectPoint(x+w,y+h,baseZ+height),D=projectPoint(x,y+h,baseZ+height);
- if(baseZ===0){ctx.save();ctx.globalAlpha=.32;polygon([[a[0]+8,a[1]+12],[b[0]+8,b[1]+12],[c[0]+8,c[1]+12],[d[0]+8,d[1]+12]],"#02090d");ctx.restore();}
- // Two visible vertical faces and the roof create the raised-building silhouette.
+ if(baseZ===0){ctx.save();ctx.globalAlpha=.34;ctx.filter="blur(5px)";polygon([[a[0]+10,a[1]+15],[b[0]+10,b[1]+15],[c[0]+10,c[1]+15],[d[0]+10,d[1]+15]],"#02080c");ctx.restore();}
+ // Deep side faces, a lit roof plane and a thin roof rim give each block real volume.
  polygon([b,c,C,B],colors.sideB);
  polygon([d,c,C,D],colors.sideA);
  const roof=ctx.createLinearGradient(A[0],A[1],C[0],C[1]);roof.addColorStop(0,colors.top);roof.addColorStop(1,colors.roof||colors.top);
- polygon([A,B,C,D],roof,"#d7eee033",1);
- if(details){
-  for(let t=.16;t<.92;t+=.25){
-   const wx=x+w*t;
-   const p1=projectPoint(wx-4,y+h,8),p2=projectPoint(wx+4,y+h,8),p3=projectPoint(wx+4,y+h,24),p4=projectPoint(wx-4,y+h,24);
-   polygon([p1,p2,p3,p4],"#bce4e3b8","#e3ffff55",.6);
+ polygon([A,B,C,D],roof,"#d7eee044",1);
+ if(details&&height>20){
+  const levels=Math.max(1,Math.floor((height-7)/15));
+  for(let level=0;level<levels;level++){
+   const z0=baseZ+8+level*15,z1=Math.min(baseZ+height-5,z0+7);
+   for(let t=.14;t<.93;t+=.23){
+    const wx=x+w*t;
+    const p1=projectPoint(wx-4,y+h,z0),p2=projectPoint(wx+4,y+h,z0),p3=projectPoint(wx+4,y+h,z1),p4=projectPoint(wx-4,y+h,z1);
+    polygon([p1,p2,p3,p4],level%2?"#9fc9c8b8":"#c0dfd8c9","#e3ffff66",.6);
+   }
+   for(let t=.16;t<.9;t+=.25){
+    const wy=y+h*t;
+    const p1=projectPoint(x+w,wy-4,z0),p2=projectPoint(x+w,wy+4,z0),p3=projectPoint(x+w,wy+4,z1),p4=projectPoint(x+w,wy-4,z1);
+    polygon([p1,p2,p3,p4],level%2?"#8fb9bcb8":"#b9d9d3c9","#e3ffff55",.5);
+   }
   }
-  for(let t=.18;t<.88;t+=.28){
-   const wy=y+h*t;
-   const p1=projectPoint(x+w,wy-4,8),p2=projectPoint(x+w,wy+4,8),p3=projectPoint(x+w,wy+4,23),p4=projectPoint(x+w,wy-4,23);
-   polygon([p1,p2,p3,p4],"#bce4e3a8");
+  // Continuous floor bands make the visible walls read as stacked storeys.
+  for(let z=baseZ+height/3;z<baseZ+height-4;z+=height>44?18:100){
+   worldLine([[x,y+h,z],[x+w,y+h,z]],"#e5f1df38",.8);
+   worldLine([[x+w,y,z],[x+w,y+h,z]],"#e5f1df2b",.8);
   }
  }
  return {a,b,c,d,A,B,C,D};
 }
 function drawBuilding(b){
  const paletteByType={
-  homes:{top:"#527d78",roof:"#3c6864",sideA:"#244c4d",sideB:"#315c5b"},
-  market:{top:"#b18a4d",roof:"#8f6c3d",sideA:"#5d4930",sideB:"#745832"},
-  work:{top:"#628ba4",roof:"#456b87",sideA:"#263f57",sideB:"#365773"},
-  school:{top:"#8983ad",roof:"#69648d",sideA:"#3b3a5b",sideB:"#4d4a70"},
-  hospital:{top:"#bd7b82",roof:"#9b5b65",sideA:"#603b49",sideB:"#764954"},
-  park:{top:"#58916d",roof:"#3f7657",sideA:"#28553f",sideB:"#38694d"}
+  homes:{top:"#668f87",roof:"#416f6a",sideA:"#244b4d",sideB:"#315c5b"},
+  market:{top:"#c09a5e",roof:"#936c3d",sideA:"#5d4930",sideB:"#745832"},
+  work:{top:"#78a2b7",roof:"#456b87",sideA:"#263f57",sideB:"#365773"},
+  school:{top:"#9690ba",roof:"#69648d",sideA:"#3b3a5b",sideB:"#4d4a70"},
+  hospital:{top:"#c98a90",roof:"#9b5b65",sideA:"#603b49",sideB:"#764954"},
+  park:{top:"#619c75",roof:"#3f7657",sideA:"#28553f",sideB:"#38694d"},
+  police:{top:"#7895a5",roof:"#526d80",sideA:"#2b4658",sideB:"#3a5b70"},
+  courthouse:{top:"#b9aa8a",roof:"#8d8067",sideA:"#5b5142",sideB:"#776b56"}
  };
  const colors=paletteByType[b.type]||paletteByType.homes;
- const height=b.type==="work"?58:b.type==="hospital"?43:b.type==="school"?34:b.type==="market"?28:b.type==="park"?9:32;
- drawCuboid(b.x,b.y,b.w,b.h,height,colors,0,b.type!=="park");
+ const height={work:62,hospital:49,school:39,market:32,park:10,police:45,courthouse:43,homes:38}[b.type]||36;
+ const base= b.type==="park"?5:8;
+ const platform={top:"#829187",roof:"#68766d",sideA:"#3d524d",sideB:"#52665b"};
+ // A raised parcel and soft cast shadow separate every landmark from the street grid.
+ drawCuboid(b.x-13,b.y-12,b.w+26,b.h+24,base,platform,0,false);
+ drawCuboid(b.x,b.y,b.w,b.h,height,colors,base,b.type!=="park");
+ const roofZ=base+height;
+ worldLine([[b.x,b.y,roofZ],[b.x+b.w,b.y,roofZ],[b.x+b.w,b.y+b.h,roofZ],[b.x,b.y+b.h,roofZ],[b.x,b.y,roofZ]],"#e6f0df55",1);
  if(b.type==="homes"){
-  drawCuboid(b.x+35,b.y+28,48,35,14,{top:"#c58d70",roof:"#a46e59",sideA:"#704d43",sideB:"#845847"},height,false);
-  drawCuboid(b.x+125,b.y+58,55,40,13,{top:"#d5ae78",roof:"#aa8257",sideA:"#73563f",sideB:"#8a6747"},height,false);
+  drawCuboid(b.x+31,b.y+26,49,37,17,{top:"#d2a083",roof:"#a46e59",sideA:"#704d43",sideB:"#845847"},roofZ,false);
+  drawCuboid(b.x+125,b.y+57,57,42,15,{top:"#dfbe8b",roof:"#aa8257",sideA:"#73563f",sideB:"#8a6747"},roofZ,false);
+  drawCuboid(b.x+87,b.y+15,33,28,12,{top:"#a7c3ac",roof:"#6c8a75",sideA:"#405e50",sideB:"#527360"},roofZ,false);
  }else if(b.type==="market"){
-  for(let i=0;i<3;i++)drawCuboid(b.x+28+i*66,b.y+38,42,34,7,{top:i%2?"#e7bd76":"#d58c70",roof:"#b77d56",sideA:"#75513b",sideB:"#936344"},height,false);
+  for(let i=0;i<3;i++)drawCuboid(b.x+25+i*68,b.y+37,44,37,9,{top:i%2?"#f0ca83":"#d99479",roof:"#b77d56",sideA:"#75513b",sideB:"#936344"},roofZ,false);
+  const awning=projectPoint(b.x+b.w*.5,b.y+b.h*.82,roofZ+6);
+  ctx.save();ctx.fillStyle="#f5d49a";ctx.font="700 9px 'DM Mono',monospace";ctx.fillText("MARKET",awning[0]-19,awning[1]);ctx.restore();
  }else if(b.type==="work"){
-  drawCuboid(b.x+42,b.y+35,48,45,28,{top:"#8ec0c8",roof:"#5b8998",sideA:"#315466",sideB:"#3f6c7e"},height,false);
-  drawCuboid(b.x+132,b.y+55,58,48,19,{top:"#9cc5c2",roof:"#648f91",sideA:"#31515e",sideB:"#426b79"},height,false);
+  drawCuboid(b.x+39,b.y+32,52,51,31,{top:"#a6ced0",roof:"#5b8998",sideA:"#315466",sideB:"#3f6c7e"},roofZ,false);
+  drawCuboid(b.x+130,b.y+52,62,55,23,{top:"#b3d3d0",roof:"#648f91",sideA:"#31515e",sideB:"#426b79"},roofZ,false);
+  drawCuboid(b.x+99,b.y+20,28,23,39,{top:"#88aeb8",roof:"#547c8b",sideA:"#2d4d60",sideB:"#41697b"},roofZ,false);
  }else if(b.type==="school"){
-  drawCuboid(b.x+47,b.y+35,125,62,10,{top:"#c8bb91",roof:"#9b8e70",sideA:"#625a4d",sideB:"#766d58"},height,false);
-  const sign=projectPoint(b.x+b.w*.5,b.y+b.h*.27,height+12);ctx.fillStyle="#f4edc9";ctx.font="700 10px Manrope";ctx.fillText("CAMPUS",sign[0]-20,sign[1]);
+  drawCuboid(b.x+45,b.y+34,130,64,12,{top:"#d4c79e",roof:"#9b8e70",sideA:"#625a4d",sideB:"#766d58"},roofZ,false);
+  const sign=projectPoint(b.x+b.w*.5,b.y+b.h*.28,roofZ+14);ctx.fillStyle="#f4edc9";ctx.font="700 10px Manrope";ctx.fillText("CAMPUS",sign[0]-20,sign[1]);
  }else if(b.type==="hospital"){
-  const cross=projectPoint(b.x+b.w*.52,b.y+b.h*.34,height+3);
-  ctx.fillStyle="#f4e6df";ctx.fillRect(cross[0]-3,cross[1]-13,6,26);ctx.fillRect(cross[0]-13,cross[1]-3,26,6);
+  const cross=projectPoint(b.x+b.w*.52,b.y+b.h*.34,roofZ+3);
+  ctx.save();ctx.fillStyle="#fff1e7";ctx.shadowColor="#fff1e7";ctx.shadowBlur=8;ctx.fillRect(cross[0]-3,cross[1]-13,6,26);ctx.fillRect(cross[0]-13,cross[1]-3,26,6);ctx.restore();
+  drawCuboid(b.x+b.w*.68,b.y+b.h*.16,23,20,10,{top:"#e7c4bd",roof:"#bf8e89",sideA:"#81545a",sideB:"#9b6970"},roofZ,false);
  }else if(b.type==="park"){
-  const pond=projectPoint(b.x+b.w*.61,b.y+b.h*.55,height+2);
-  ctx.save();ctx.fillStyle="#5ca5a4";ctx.globalAlpha=.9;ctx.beginPath();ctx.ellipse(pond[0],pond[1],28*state.zoom,13*state.zoom,-.12,0,Math.PI*2);ctx.fill();ctx.restore();
-  for(let i=0;i<5;i++)drawTree(b.x+35+i*40,b.y+48+(i%2)*28,i,.78);
+  const pond=projectPoint(b.x+b.w*.61,b.y+b.h*.55,roofZ+2);
+  ctx.save();ctx.fillStyle="#5ca5a4";ctx.globalAlpha=.92;ctx.shadowColor="#8be0d6";ctx.shadowBlur=10;ctx.beginPath();ctx.ellipse(pond[0],pond[1],31*state.zoom,15*state.zoom,-.12,0,Math.PI*2);ctx.fill();ctx.restore();
+  for(let i=0;i<6;i++)drawTree(b.x+30+i*35,b.y+44+(i%2)*31,i,.82);
+  worldLine([[b.x+18,b.y+b.h*.72,roofZ+2],[b.x+b.w*.43,b.y+b.h*.72,roofZ+2]],"#d5d6a588",3);
+ }else if(b.type==="police"){
+  drawCuboid(b.x+32,b.y+24,47,48,19,{top:"#a5c5ca",roof:"#6e939d",sideA:"#38596a",sideB:"#4b7182"},roofZ,false);
+  const sign=projectPoint(b.x+b.w*.5,b.y+b.h*.79,roofZ+4);
+  ctx.save();ctx.fillStyle="#d8edee";ctx.font="800 9px 'DM Mono',monospace";ctx.fillText("POLICE",sign[0]-18,sign[1]);ctx.restore();
+  const flag=projectPoint(b.x+b.w*.78,b.y+b.h*.18,roofZ+18);
+  ctx.save();ctx.strokeStyle="#d8e6df";ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(flag[0],flag[1]+15);ctx.lineTo(flag[0],flag[1]-15);ctx.stroke();ctx.fillStyle="#7bcbb3";ctx.beginPath();ctx.moveTo(flag[0],flag[1]-14);ctx.lineTo(flag[0]+15,flag[1]-10);ctx.lineTo(flag[0],flag[1]-5);ctx.closePath();ctx.fill();ctx.restore();
+ }else if(b.type==="courthouse"){
+  const stone={top:"#eee1bd",roof:"#c3b18e",sideA:"#88785d",sideB:"#a39170"};
+  for(let i=0;i<4;i++)drawCuboid(b.x+22+i*20,b.y+b.h-17,6,9,26,stone,base+5,false);
+  drawCuboid(b.x+29,b.y+b.h-23,57,13,5,stone,roofZ,false);
+  for(let step=0;step<3;step++)drawCuboid(b.x+35,b.y+b.h+step*5,43,6,4-step*.5,stone,0,false);
+  const sign=projectPoint(b.x+b.w*.5,b.y+b.h*.72,roofZ+5);
+  ctx.save();ctx.fillStyle="#fff0cc";ctx.font="800 8px 'DM Mono',monospace";ctx.fillText("JUSTICE",sign[0]-19,sign[1]);ctx.restore();
  }
- const label=projectPoint(b.x+9,b.y+14,height+5);
- ctx.save();ctx.font="700 10px 'DM Mono',monospace";ctx.textBaseline="middle";
- const width=ctx.measureText(b.name).width+12;ctx.fillStyle="#08171dcc";ctx.beginPath();ctx.roundRect(label[0]-2,label[1]-8,width,16,4);ctx.fill();
+ // Rooftop service units make the larger blocks feel occupied, not like empty boxes.
+ if(["work","hospital","school","homes"].includes(b.type)){
+  drawCuboid(b.x+b.w*.72,b.y+b.h*.13,18,15,7,{top:"#b1c1b2",roof:"#71877c",sideA:"#435a52",sideB:"#586f64"},roofZ,false);
+ }
+ const label=projectPoint(b.x+9,b.y+14,roofZ+5);
+ ctx.save();ctx.font="700 9px 'DM Mono',monospace";ctx.textBaseline="middle";
+ const width=ctx.measureText(b.name).width+12;ctx.fillStyle="#08171ddd";ctx.beginPath();ctx.roundRect(label[0]-2,label[1]-8,width,16,4);ctx.fill();
+ ctx.strokeStyle="#a7d4c366";ctx.strokeRect(label[0]-2,label[1]-8,width,16);
  ctx.fillStyle="#e3f0e9";ctx.fillText(b.name,label[0]+4,label[1]);ctx.restore();
 }
 function drawStreetLamp(x,y){
@@ -214,11 +257,22 @@ function renderMap(){
  worldPolygon(riverTop.concat(riverBottom),"#24596a");
  worldLine(riverTop,"#78aeb0aa",3);
  worldLine(riverBottom.slice().reverse(),"#0c333f99",3);
- // Streets and pavements are drawn as proper angled slabs, not flat screen-space lines.
- worldPolygon([[0,370],[1200,370],[1200,420],[0,420]],"#64736d");
- worldPolygon([[0,379],[1200,379],[1200,412],[0,412]],"#344950");
- worldPolygon([[690,0],[755,0],[755,760],[690,760]],"#65746d");
- worldPolygon([[700,0],[745,0],[745,760],[700,760]],"#344950");
+ // Water glints drift slowly through the canal to add a little life to the scene.
+ for(let i=0;i<18;i++){
+  const x=(i*71+now*.012)%1180,y=326+Math.sin(i*1.7+now*.0007)*18;
+  worldLine([[x,y],[x+13,y-2],[x+21,y-1]],"#9bd8d044",.9);
+ }
+ // Three chunky bridge piers are visible beneath the crossing, before the road deck is drawn.
+ [[255,344],[585,351],[915,337]].forEach((p,i)=>drawCuboid(p[0],p[1],13,17,24,{top:"#879890",roof:"#697b75",sideA:"#415550",sideB:"#566a63"},0,false));
+ // Raised sidewalk lips, asphalt lanes and painted markings give the street grid layered depth.
+ worldPolygon([[0,360],[1200,360],[1200,431],[0,431]],"#87958a");
+ worldPolygon([[0,371],[1200,371],[1200,418],[0,418]],"#344b50");
+ worldLine([[0,370],[1200,370]],"#d0d8c399",2);
+ worldLine([[0,420],[1200,420]],"#152c32",2);
+ worldPolygon([[680,0],[765,0],[765,760],[680,760]],"#87958a");
+ worldPolygon([[691,0],[754,0],[754,760],[691,760]],"#344b50");
+ worldLine([[690,0],[690,760]],"#d0d8c399",2);
+ worldLine([[755,0],[755,760]],"#152c32",2);
  worldPolygon([[0,250],[1200,250],[1200,278],[0,278]],"#4e625e");
  worldPolygon([[0,655],[1200,655],[1200,682],[0,682]],"#4e625e");
  worldLine([[0,395],[1200,395]],"#d6d1a766",2,[14,13]);
@@ -293,7 +347,7 @@ function renderResident(){
  const lastDecision=p.last_decision||{};
  const lifePlan='<section class="resident-life-plan"><div class="life-plan-head"><label>LONG-TERM AMBITION</label><span>'+planProgress+'% PROGRESS</span></div><p>'+esc(p.life_goal||"Finding a direction in life.")+'</p><div class="life-plan-track"><i style="width:'+planProgress+'%"></i></div><div class="life-plan-next"><small>NEXT STEP</small><b>'+esc(p.plan_step||"Deciding what to work toward next.")+'</b></div><div class="life-plan-reason"><small>LAST DECISION · '+esc(String(lastDecision.action||"NOT YET").replaceAll("_"," ").toUpperCase())+'</small><span>'+esc(lastDecision.reason||"This resident is still building their personal history.")+'</span></div></section>';
  $("residentDetail").innerHTML='<div class="resident-top"><div class="resident-avatar">'+esc(initials(p.name))+'</div><div><div class="resident-name">'+esc(p.name)+'</div><div class="resident-meta">'+esc(p.age)+' YEARS · '+esc(p.job)+' · '+esc(p.district)+'</div><div class="resident-tags"><span class="tag state">'+esc(stateName(p).toUpperCase())+'</span><span class="tag">HOUSEHOLD '+esc(p.family_id??"—")+'</span></div></div></div><div class="resident-quote"><label>WHAT IS ON THEIR MIND</label>'+esc(p.goal||"Going about their day")+'</div>'+lifePlan+'<div class="needs">'+needs.map(([n,v])=>'<div class="need-row"><span>'+n+'</span><div class="need-track"><i style="width:'+Math.max(0,Math.min(100,Number(v)||0))+'%"></i></div><span class="need-val">'+Math.round(Number(v)||0)+'</span></div>').join("")+'</div><div class="resident-facts"><span>WALLET <b>₹'+Number(p.money||0).toLocaleString("en-IN")+'</b></span><span>CONNECTIONS <b>'+relations+'</b></span><span>MEMORIES <b>'+memories+'</b></span></div><div class="resident-facts"><span>PARTNER <b>'+esc(partner)+'</b></span><span>RELATIONSHIP <b>'+esc(p.marriage_status||"single")+'</b></span><span>CONVERSATIONS <b>'+Number(p.conversation_count||0)+'</b></span></div><div class="resident-facts"><span>OPEN CASE <b>'+(p.case_open?"YES":"NO")+'</b></span><span>CRIMINAL RECORD <b>'+(Array.isArray(p.criminal_record)?p.criminal_record.length:0)+'</b></span></div><div class="resident-actions"><button class="primary" id="followResident">◎ Center on map</button><button id="thinkResident">✧ Think now</button><button id="talkResident">Talk</button></div><div id="residentDeepDive" class="resident-deep-dive"><div class="profile-loading">Loading personal history…</div></div>';
- $("followResident").onclick=()=>{state.followId=p.id;state.zoom=Math.max(state.zoom,1.08);renderMap();toast("Centered on "+p.name);};
+ $("followResident").onclick=()=>{state.followId=p.id;state.panX=0;state.panY=0;state.zoom=Math.max(state.zoom,1.08);renderMap();toast("Centered on "+p.name);};
  $("thinkResident").onclick=()=>thinkResident(p);
  $("talkResident").onclick=()=>openChat(p);
  renderResidentDeepDive(p.id);
@@ -413,7 +467,7 @@ $("activityFeed").addEventListener("scroll",()=>{if($("activityFeed").scrollTop<
 $("activityFeed").addEventListener("click",event=>{const row=event.target.closest("[data-resident-id]");if(!row||!state.world)return;const id=Number(row.dataset.residentId),person=state.world.residents.find(x=>x.id===id);if(!person)return;state.selected=id;state.followId=id;renderResident();renderDirectory();renderMap();toast("Following "+person.name);});
 $("mapPeople").onclick=()=>{state.showMood=false;$("mapPeople").classList.add("active");$("mapHeat").classList.remove("active");renderMap();};
 $("mapHeat").onclick=()=>{state.showMood=true;$("mapHeat").classList.add("active");$("mapPeople").classList.remove("active");renderMap();};
-$("mapReset").onclick=()=>{state.zoom=1;state.followId=null;renderMap();};
+$("mapReset").onclick=()=>{state.zoom=1;state.panX=0;state.panY=0;state.followId=null;renderMap();};
 $("zoomIn").onclick=()=>{state.zoom=Math.min(1.45,state.zoom+.1);renderMap();};
 $("zoomOut").onclick=()=>{state.zoom=Math.max(.75,state.zoom-.1);renderMap();};
 $("closeChat").onclick=()=>{$("chatModal").hidden=true;};
@@ -423,7 +477,30 @@ document.querySelectorAll("[data-chat-prompt]").forEach(button=>button.addEventL
 $("peopleNav").onclick=()=>{$("directory").scrollIntoView({behavior:"smooth",block:"center"});};
 $("eventsNav").onclick=()=>{$("activityPanel").scrollIntoView({behavior:"smooth",block:"center"});};
 $("settingsBtn").onclick=()=>toast("Local simulation · Ollama · saved to SQLite");
+canvas.addEventListener("pointerdown",event=>{
+ if(event.button!==0)return;
+ state.dragStart={pointerId:event.pointerId,x:event.clientX,y:event.clientY,panX:state.panX,panY:state.panY};
+ state.dragMoved=false;
+ canvas.classList.add("dragging");
+ if(canvas.setPointerCapture)canvas.setPointerCapture(event.pointerId);
+});
+canvas.addEventListener("pointermove",event=>{
+ const start=state.dragStart;if(!start||start.pointerId!==event.pointerId)return;
+ const rect=canvas.getBoundingClientRect(),dx=(event.clientX-start.x)*1200/rect.width,dy=(event.clientY-start.y)*760/rect.height;
+ if(Math.hypot(dx,dy)>3)state.dragMoved=true;
+ state.panX=start.panX+dx;state.panY=start.panY+dy;
+});
+function finishMapDrag(event){
+ if(!state.dragStart||state.dragStart.pointerId!==event.pointerId)return;
+ state.dragStart=null;canvas.classList.remove("dragging");
+}
+canvas.addEventListener("pointerup",finishMapDrag);
+canvas.addEventListener("pointercancel",finishMapDrag);
+canvas.addEventListener("wheel",event=>{
+ event.preventDefault();state.zoom=Math.max(.72,Math.min(1.75,state.zoom*(event.deltaY<0?1.07:.93)));renderMap();
+},{passive:false});
 canvas.addEventListener("click",e=>{
+ if(state.dragMoved){state.dragMoved=false;return;}
  if(!state.world)return;const rect=canvas.getBoundingClientRect();const px=(e.clientX-rect.left)*1200/rect.width,py=(e.clientY-rect.top)*760/rect.height;
  let nearest=24,match=null;
  for(const p of state.world.residents){const visual=state.visualPositions[String(p.id)]||{x:(p.position||[0,0])[0],y:(p.position||[0,0])[1]},projected=projectPoint(visual.x,visual.y),d=Math.hypot(projected[0]-px,projected[1]-py);if(d<nearest){nearest=d;match=p;}}
