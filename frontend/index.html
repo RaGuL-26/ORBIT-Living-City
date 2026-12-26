@@ -5,7 +5,7 @@
 <meta name="theme-color" content="#0a1017"><title>ORBIT — Living City</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/styles.css?v=0.6.0">
+<link rel="stylesheet" href="/styles.css?v=0.7.0">
 </head>
 <body>
 <div class="app-shell">
@@ -14,7 +14,7 @@
     <div class="rail-label">WORLD</div>
     <button class="rail-btn active" title="Living city"><span>⌂</span><small>City</small></button>
     <button class="rail-btn" id="peopleNav" title="Residents"><span>◉</span><small>People</small></button>
-    <button class="rail-btn" id="eventsNav" title="Timeline"><span>≋</span><small>Stories</small></button>
+    <button class="rail-btn" id="eventsNav" title="Live city feed"><span>≋</span><small>Feed</small></button>
     <a class="rail-btn" id="logsNav" href="/logs" title="Live logs"><span>⌁</span><small>Logs</small></a>
     <div class="rail-spacer"></div>
     <div class="rail-status"><i id="railDot"></i><small id="railAi">AI OFF</small></div>
@@ -45,21 +45,36 @@
         <div class="district-strip"><div class="district-heading">NEIGHBOURHOODS</div><div class="district-list" id="districts"></div></div>
       </section>
       <aside class="right-column">
-        <section class="panel citizen-panel">
-          <div class="panel-header compact"><div><div class="section-kicker">INDIVIDUAL STORY</div><h2>Resident dossier</h2></div><span class="record-id" id="recordId">#0001</span></div>
-          <div id="residentDetail" class="resident-detail"><div class="loading-state">Loading resident records…</div></div>
-        </section>
-        <section class="panel directory-panel" id="directory">
-          <div class="panel-header compact"><div><div class="section-kicker">THE PEOPLE</div><h2>Citizen directory</h2></div><span class="count-badge" id="directoryCount">250</span></div>
-          <div class="directory-tools"><label class="search-box"><span>⌕</span><input id="citizenSearch" placeholder="Find someone..." autocomplete="off"></label><select id="citizenFilter"><option value="all">Everyone</option><option value="work">Working</option><option value="home">At home</option><option value="social">Social</option><option value="sleep">Sleeping</option><option value="detained">In custody</option></select></div>
-          <div class="citizen-list" id="citizenList"></div>
+        <section class="panel activity-panel" id="activityPanel">
+          <div class="panel-header activity-header">
+            <div><div class="section-kicker">THE CITY, RIGHT NOW</div><h2>Live activity</h2><div class="panel-sub" id="feedSubtitle">Decisions, conversations and moments from 250 lives</div></div>
+            <div class="activity-live"><span class="feed-live-dot"></span><span id="feedLiveLabel">LIVE</span></div>
+          </div>
+          <div class="feed-toolbar">
+            <div class="feed-filters" id="feedFilters">
+              <button class="feed-filter active" data-feed-filter="all">All</button>
+              <button class="feed-filter" data-feed-filter="decisions">Lives</button>
+              <button class="feed-filter" data-feed-filter="social">Social</button>
+              <button class="feed-filter" data-feed-filter="model">System</button>
+            </div>
+            <button class="feed-live-toggle" id="feedLiveToggle" title="Pause live feed">Ⅱ</button>
+          </div>
+          <div class="activity-feed" id="activityFeed" aria-live="polite" aria-label="Live resident activity">
+            <div class="feed-loading"><span class="feed-spinner"></span><div><b>Connecting to the city…</b><small>Gathering the latest resident stories</small></div></div>
+          </div>
+          <div class="feed-footer"><span id="feedStatus">CONNECTING TO WORLD</span><button id="feedNewCount" hidden>NEW ACTIVITY ↓</button></div>
         </section>
       </aside>
     </section>
     <section class="bottom-grid">
-      <section class="panel timeline-panel" id="timeline">
-        <div class="panel-header compact"><div><div class="section-kicker">WHAT'S HAPPENING</div><h2>City timeline</h2></div><span class="timeline-live"><i></i> UPDATING</span></div>
-        <div class="timeline-list" id="timelineList"></div>
+      <section class="panel citizen-panel">
+        <div class="panel-header compact"><div><div class="section-kicker">INDIVIDUAL STORY</div><h2>Resident dossier</h2></div><span class="record-id" id="recordId">#0001</span></div>
+        <div id="residentDetail" class="resident-detail"><div class="loading-state">Loading resident records…</div></div>
+      </section>
+      <section class="panel directory-panel" id="directory">
+        <div class="panel-header compact"><div><div class="section-kicker">THE PEOPLE</div><h2>Citizen directory</h2></div><span class="count-badge" id="directoryCount">250</span></div>
+        <div class="directory-tools"><label class="search-box"><span>⌕</span><input id="citizenSearch" placeholder="Find someone..." autocomplete="off"></label><select id="citizenFilter"><option value="all">Everyone</option><option value="work">Working</option><option value="home">At home</option><option value="social">Social</option><option value="sleep">Sleeping</option><option value="detained">In custody</option></select></div>
+        <div class="citizen-list" id="citizenList"></div>
       </section>
       <section class="panel brain-panel">
         <div class="panel-header compact"><div><div class="section-kicker">THE COLLECTIVE MIND</div><h2>AI brain activity</h2></div><span class="brain-orb">✧</span></div>
@@ -67,10 +82,10 @@
         <div class="brain-footer"><span><i class="tiny-dot"></i> INDIVIDUAL AGENT SCHEDULER</span><span id="modelName">MODEL · NOT CONNECTED</span></div>
       </section>
     </section>
-    <footer class="footer"><span>ORBIT / LIVING CITY <b>BUILD 0.6</b></span><span>SIMULATION STATE SAVED BY SERVER</span><span id="connectionStatus">CONNECTING TO WORLD SERVER…</span></footer>
+    <footer class="footer"><span>ORBIT / LIVING CITY <b>BUILD 0.7</b></span><span>SIMULATION STATE SAVED BY SERVER</span><span id="connectionStatus">CONNECTING TO WORLD SERVER…</span></footer>
   </main>
 </div>
 <div class="modal-backdrop" id="chatModal" hidden><section class="chat-modal"><div class="chat-head"><div><div class="section-kicker">ONE-TO-ONE CONVERSATION</div><h2 id="chatTitle">Speak with resident</h2></div><button class="icon-btn" id="closeChat">×</button></div><div class="chat-log" id="chatLog"><div class="chat-system">Speak to this resident directly. They can agree, disagree or question your advice based on their own personality and experiences.</div></div><div class="chat-prompts"><button type="button" data-chat-prompt="What do you want most from life right now?">Ask about their dreams</button><button type="button" data-chat-prompt="How are things with the people closest to you?">Ask about relationships</button><button type="button" data-chat-prompt="I have a suggestion for your future. What would make you consider changing direction?">Discuss a life change</button></div><form id="chatForm" class="chat-form"><input id="chatInput" placeholder="Say something…" maxlength="500" autocomplete="off"><button type="submit" id="sendChat">Send ↗</button></form><div class="chat-note">Replies are generated locally by Ollama on this computer.</div></section></div>
 <div class="toast" id="toast"></div>
-<script src="/app.js?v=0.6.0" defer></script>
+<script src="/app.js?v=0.7.0" defer></script>
 </body></html>

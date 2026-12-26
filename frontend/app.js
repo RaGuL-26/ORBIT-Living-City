@@ -1,7 +1,7 @@
 (() => {
 "use strict";
 const $ = (id) => document.getElementById(id);
-const state = { world:null, selected:1, paused:false, speed:1, zoom:1, showMood:false, chatResident:null, district:"All districts", poll:null, visualPositions:{}, animationFrame:0, followId:null, profileCache:{}, profileLoading:{} };
+const state = { world:null, selected:1, paused:false, speed:1, zoom:1, showMood:false, chatResident:null, district:"All districts", poll:null, visualPositions:{}, animationFrame:0, followId:null, profileCache:{}, profileLoading:{}, feedItems:[], feedFilter:"all", feedLive:true, feedUnread:0, feedHeadStamp:0, lastFrameTime:0 };
 const palette = { home:"#81ddc7", work:"#e9bd75", social:"#ed8e93", sleep:"#81ddc7", detained:"#b7a4f3" };
 const canvas=$("cityMap"), ctx=canvas.getContext("2d");
 const mapLayout={buildings:[
@@ -44,7 +44,7 @@ function renderWorld(world){
  $("mapLiveText").textContent=world.running?("WORLD LIVE · "+walkingNow+" RESIDENTS MOVING"):"WORLD SIMULATION PAUSED";
  $("connectionStatus").textContent="SERVER CONNECTED · "+(connected?"OLLAMA READY":"OLLAMA NOT READY");
  $("directoryCount").textContent=world.residents.length;
- renderMap();renderDistricts();renderDirectory();renderTimeline();renderResident();
+ renderMap();renderDistricts();renderDirectory();renderResident();
 }
 function projectPoint(x,y,z=0){
  let centerX=600,centerY=380;
@@ -127,6 +127,22 @@ function drawBuilding(b){
  const width=ctx.measureText(b.name).width+12;ctx.fillStyle="#08171dcc";ctx.beginPath();ctx.roundRect(label[0]-2,label[1]-8,width,16,4);ctx.fill();
  ctx.fillStyle="#e3f0e9";ctx.fillText(b.name,label[0]+4,label[1]);ctx.restore();
 }
+function drawStreetLamp(x,y){
+ const p=projectPoint(x,y),s=state.zoom;
+ ctx.save();ctx.fillStyle="#07141a";ctx.globalAlpha=.32;ctx.beginPath();ctx.ellipse(p[0]+3,p[1]+5,7*s,3*s,0,0,Math.PI*2);ctx.fill();ctx.globalAlpha=1;
+ ctx.strokeStyle="#263e43";ctx.lineWidth=3*s;ctx.lineCap="round";ctx.beginPath();ctx.moveTo(p[0],p[1]);ctx.lineTo(p[0],p[1]-27*s);ctx.lineTo(p[0]+7*s,p[1]-31*s);ctx.stroke();
+ ctx.fillStyle="#f7d99a";ctx.shadowColor="#f7d99a";ctx.shadowBlur=13*s;ctx.beginPath();ctx.ellipse(p[0]+8*s,p[1]-31*s,4*s,2.8*s,0,0,Math.PI*2);ctx.fill();ctx.restore();
+}
+function drawCar(x,y,color){
+ const p=projectPoint(x,y,1),s=state.zoom;
+ ctx.save();ctx.fillStyle="#061016";ctx.globalAlpha=.42;ctx.beginPath();ctx.ellipse(p[0]+2*s,p[1]+7*s,17*s,7*s,0,0,Math.PI*2);ctx.fill();ctx.globalAlpha=1;
+ const body=[[p[0]-18*s,p[1]],[p[0]-7*s,p[1]-7*s],[p[0]+13*s,p[1]-3*s],[p[0]+18*s,p[1]+3*s],[p[0]+6*s,p[1]+10*s],[p[0]-14*s,p[1]+6*s]];
+ polygon(body,color,"#e5f1e977",.7);
+ polygon([[p[0]-6*s,p[1]-6*s],[p[0]+7*s,p[1]-3*s],[p[0]+2*s,p[1]-10*s],[p[0]-4*s,p[1]-11*s]],"#a9d0d1","#e7ffff88",.6);
+ polygon([[p[0]+7*s,p[1]-3*s],[p[0]+13*s,p[1]-3*s],[p[0]+8*s,p[1]-9*s],[p[0]+2*s,p[1]-10*s]],"#527a83","#dffaff55",.5);
+ ctx.fillStyle="#10191f";[[-10,5],[10,5]].forEach(([dx,dy])=>{ctx.beginPath();ctx.ellipse(p[0]+dx*s,p[1]+dy*s,3.2*s,2.4*s,0,0,Math.PI*2);ctx.fill();});
+ ctx.fillStyle="#f7dca3";ctx.fillRect(p[0]+15*s,p[1]+1*s,2*s,2*s);ctx.restore();
+}
 function drawTree(x,y,index,scale=1){
  const p=projectPoint(x,y),s=scale*state.zoom;
  ctx.save();
@@ -201,14 +217,14 @@ function renderMap(){
  // Streets and pavements are drawn as proper angled slabs, not flat screen-space lines.
  worldPolygon([[0,370],[1200,370],[1200,420],[0,420]],"#64736d");
  worldPolygon([[0,379],[1200,379],[1200,412],[0,412]],"#344950");
- worldPolygon([[570,0],[635,0],[635,760],[570,760]],"#65746d");
- worldPolygon([[581,0],[624,0],[624,760],[581,760]],"#344950");
+ worldPolygon([[690,0],[755,0],[755,760],[690,760]],"#65746d");
+ worldPolygon([[700,0],[745,0],[745,760],[700,760]],"#344950");
  worldPolygon([[0,250],[1200,250],[1200,278],[0,278]],"#4e625e");
  worldPolygon([[0,655],[1200,655],[1200,682],[0,682]],"#4e625e");
  worldLine([[0,395],[1200,395]],"#d6d1a766",2,[14,13]);
- worldLine([[603,0],[603,760]],"#d6d1a744",2,[14,13]);
+ worldLine([[722,0],[722,760]],"#d6d1a744",2,[14,13]);
  // Crosswalk markings at the central bridge.
- for(let i=0;i<6;i++)worldPolygon([[548+i*10,356],[553+i*10,356],[553+i*10,372],[548+i*10,372]],"#e3e7d2aa");
+ for(let i=0;i<7;i++)worldPolygon([[690+i*9,356],[695+i*9,356],[695+i*9,375],[690+i*9,375]],"#e3e7d2aa");
  // Sidewalk pockets and small public plazas.
  worldPolygon([[335,435],[415,435],[415,495],[335,495]],"#4c755e");
  worldPolygon([[680,170],[745,170],[745,235],[680,235]],"#4c755e");
@@ -234,9 +250,11 @@ function renderMap(){
  for(let i=0;i<58;i++){
   const x=(i*173+71)%1160+20,y=(i*127+53)%710+20;
   const inBuilding=mapLayout.buildings.some(b=>x>b.x-16&&x<b.x+b.w+16&&y>b.y-16&&y<b.y+b.h+16);
-  if(inBuilding||Math.abs(y-395)<62||Math.abs(x-603)<68||Math.abs(y-265)<32||Math.abs(y-668)<30)continue;
+  if(inBuilding||Math.abs(y-395)<62||Math.abs(x-722)<68||Math.abs(y-265)<32||Math.abs(y-668)<30)continue;
   objects.push({depth:x*.18+y*.48,draw:()=>drawTree(x,y,i,.72+(i%3)*.12)});
  }
+ [[315,300],[1020,300],[360,470],[900,470],[665,215],[780,540],[250,620],[1080,620]].forEach(point=>objects.push({depth:point[0]*.18+point[1]*.48,draw:()=>drawStreetLamp(point[0],point[1])}));
+ [[260,395,"#b7c7bd"],[940,395,"#c38c69"],[722,555,"#809db7"],[722,170,"#c5a16a"]].forEach(car=>objects.push({depth:car[0]*.18+car[1]*.48,draw:()=>drawCar(car[0],car[1],car[2])}));
  residents.forEach(p=>{
   const target=p.position||p.pos||[100,100],key=String(p.id);
   if(!state.visualPositions[key])state.visualPositions[key]={x:Number(target[0]),y:Number(target[1])};
@@ -256,6 +274,7 @@ function renderMap(){
   }});
  });
  objects.sort((a,b)=>a.depth-b.depth).forEach(o=>o.draw());
+ const vignette=ctx.createRadialGradient(600,340,180,600,350,760);vignette.addColorStop(0,"#c0e8d00a");vignette.addColorStop(1,"#02090c8f");ctx.fillStyle=vignette;ctx.fillRect(0,0,w,h);
  ctx.save();ctx.fillStyle="#dce9de";ctx.globalAlpha=.84;ctx.font="10px 'DM Mono',monospace";ctx.fillText("N",1138,28);ctx.font="16px sans-serif";ctx.fillText("▲",1134,47);ctx.restore();
  const modeLabel=$("mapModeLabel");if(modeLabel)modeLabel.textContent=state.showMood?"MOOD HEAT":"ISOMETRIC CITY · PEOPLE + FRIENDS";
 }function renderDistricts(){
@@ -302,7 +321,7 @@ async function loadResidentProfile(id){
 }
 async function thinkResident(p){
  const button=$("thinkResident");if(button)button.disabled=true;
- try{await api("/api/agents/"+p.id+"/think",{method:"POST"});delete state.profileCache[p.id];await refresh();await loadResidentProfile(p.id);toast(p.name+" made a fresh decision.");}
+ try{await api("/api/agents/"+p.id+"/think",{method:"POST"});delete state.profileCache[p.id];await refresh();await refreshActivity();await loadResidentProfile(p.id);toast(p.name+" made a fresh decision.");}
  catch(error){toast(error.message);}
  finally{if(button)button.disabled=false;}
 }
@@ -313,18 +332,79 @@ function renderDirectory(){
  $("citizenList").innerHTML=list.map(p=>'<div class="citizen-row '+(p.id===state.selected?"selected":"")+'" data-id="'+p.id+'"><div class="citizen-left"><i class="citizen-dot '+esc(p.state)+'"></i><div><div class="citizen-name">'+esc(p.name)+'</div><div class="citizen-job">'+esc(p.job)+' · '+esc(p.district)+'</div></div></div><span class="citizen-state">'+esc(String(p.state||"home").toUpperCase())+'</span></div>').join("")||'<div class="empty-state">No residents match those filters.</div>';
  document.querySelectorAll(".citizen-row").forEach(row=>row.onclick=()=>{state.selected=Number(row.dataset.id);state.followId=state.selected;renderResident();renderDirectory();renderMap();});
 }
-function renderTimeline(){
- if(!state.world)return;
- const list=state.world.events||[];
- $("timelineList").innerHTML=list.slice(0,9).map(e=>'<article class="timeline-item"><div class="timeline-meta"><span class="timeline-type">'+esc(String(e.kind||"CITY").toUpperCase())+'</span> · '+esc(e.time||"NOW")+'</div><div class="timeline-text">'+esc(e.message)+'</div></article>').join("")||'<div class="empty-state">The city is quiet for now.</div>';
+function feedAge(value){
+ const date=new Date(value),seconds=Math.max(0,Math.floor((Date.now()-date.getTime())/1000));
+ if(Number.isNaN(date.getTime()))return "JUST NOW";
+ if(seconds<12)return "JUST NOW";
+ if(seconds<60)return seconds+"S AGO";
+ if(seconds<3600)return Math.floor(seconds/60)+"M AGO";
+ return date.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});
+}
+function feedPresentation(item){
+ const category=String(item.category||"SYSTEM").toUpperCase(),status=String(item.status||"INFO").toUpperCase(),name=item.resident_name||"ORBIT";
+ let bucket="model",label="SYSTEM",title=name,message=item.message||"",quote=item.detail||"",icon="✧";
+ if(category==="DECISION"&&status==="SUCCESS"){bucket="decisions";label="LIFE DECISION";icon="✦";title=name;}
+ else if(category==="MODEL"&&status==="REQUEST"){bucket="model";label="THINKING";icon="◌";title=name;message=name+" is thinking through their next move.";quote="";}
+ else if(category==="MODEL"&&status==="ERROR"){bucket="model";label="MODEL ISSUE";icon="!";title=name;quote="";}
+ else if(category==="CHAT"&&status==="REQUEST"){bucket="social";label="CONVERSATION";icon="↗";title=name;message="A conversation with "+name+" has started.";quote="";}
+ else if(category==="CHAT"&&status==="SUCCESS"){bucket="social";label="SOMEONE SAID";icon="“";title=name;message=name+" replied to the observer.";}
+ else if(category==="CHAT"&&status==="ERROR"){bucket="social";label="CONVERSATION ISSUE";icon="!";title=name;quote="";}
+ else if(category==="OLLAMA"){bucket="model";label=status==="ONLINE"?"LOCAL MODEL ONLINE":"LOCAL MODEL OFFLINE";icon=status==="ONLINE"?"●":"!";title="ORBIT BRAIN";quote="";}
+ else if(category==="CITY"){bucket="system";label="CITY MOMENT";icon="✦";title="ORBIT CITY";quote="";}
+ else{bucket="system";label=category==="SYSTEM"?"CITY SYSTEM":"CITY UPDATE";icon="⌁";title="ORBIT CITY";quote="";}
+ return {bucket,label,title,message,quote,icon,status,name};
+}
+function feedMatches(item){
+ const p=feedPresentation(item),filter=state.feedFilter;
+ if(filter==="all")return true;
+ if(filter==="decisions")return p.bucket==="decisions";
+ if(filter==="social")return p.bucket==="social"||(p.bucket==="decisions"&&/social|friend|help|argue|reconcil/i.test(p.message));
+ return p.bucket==="model"||p.bucket==="system";
+}
+function renderActivityFeed(preserveScroll=false){
+ const root=$("activityFeed");if(!root)return;
+ const oldScroll=root.scrollTop,atTop=oldScroll<24,items=state.feedItems.filter(feedMatches);
+ root.innerHTML=items.length?items.map(item=>{
+  const p=feedPresentation(item),residentId=Number(item.resident_id)||0;
+  const avatar=p.bucket==="model"?"✧":p.bucket==="system"?"◉":initials(p.name);
+  const kindClass=p.bucket==="decisions"?"decision":p.bucket==="social"?"social":p.status==="ERROR"?"error":p.bucket==="system"?"system":"thinking";
+  const detail=p.quote?'<div class="feed-quote">'+esc(p.quote)+'</div>':"";
+  const clickable=residentId?' data-resident-id="'+residentId+'"':"";
+  return '<article class="activity-entry '+kindClass+'"'+clickable+'><div class="feed-avatar">'+esc(avatar)+'</div><div class="feed-entry-body"><div class="feed-meta"><div class="feed-title">'+esc(p.title)+'</div><time>'+esc(feedAge(item.created_at))+'</time></div><div class="feed-tags"><span class="feed-kind">'+esc(p.label)+'</span>'+(residentId?'<span class="feed-resident-id">CITIZEN #'+String(residentId).padStart(4,"0")+'</span>':"")+'</div><p class="feed-message">'+esc(p.message)+'</p>'+detail+'</div></article>';
+ }).join(""):'<div class="feed-empty"><span>✧</span><b>No activity in this view yet</b><small>Resident choices and conversations will appear here automatically.</small></div>';
+ if(!preserveScroll||atTop)root.scrollTop=0;else root.scrollTop=oldScroll;
+ $("feedStatus").textContent=state.feedLive?"LIVE · "+state.feedItems.length+" RECENT EVENTS":"PAUSED · "+state.feedItems.length+" EVENTS LOADED";
+ $("feedLiveLabel").textContent=state.feedLive?"LIVE":"PAUSED";
+ $("feedLiveToggle").textContent=state.feedLive?"Ⅱ":"▶";
+ $("feedLiveToggle").classList.toggle("paused",!state.feedLive);
+ const button=$("feedNewCount");button.hidden=state.feedUnread===0;button.textContent=state.feedUnread?state.feedUnread+" NEW · JUMP TO LATEST ↓":"";
+}
+async function refreshActivity(){
+ if(!state.feedLive)return;
+ try{
+  const data=await api("/api/logs?limit=60"),incoming=data.items||[],feed=$("activityFeed"),wasAtTop=!feed||feed.scrollTop<24;
+  const latestStamp=incoming.length?Date.parse(incoming[0].created_at)||0:0;
+  if(state.feedHeadStamp&&latestStamp>state.feedHeadStamp&&!wasAtTop)state.feedUnread+=incoming.filter(x=>(Date.parse(x.created_at)||0)>state.feedHeadStamp).length;
+  else if(wasAtTop)state.feedUnread=0;
+  state.feedHeadStamp=Math.max(state.feedHeadStamp,latestStamp);state.feedItems=incoming;renderActivityFeed(true);
+  $("feedSubtitle").textContent=(data.model||"LOCAL MODEL")+" · DECISIONS, CONVERSATIONS & CITY MOMENTS";
+ }catch(error){$("feedStatus").textContent="FEED DISCONNECTED";$("feedSubtitle").textContent="Unable to reach the activity stream";}
+}
+function chooseFeedFilter(filter){
+ state.feedFilter=filter;document.querySelectorAll("[data-feed-filter]").forEach(button=>button.classList.toggle("active",button.dataset.feedFilter===filter));renderActivityFeed(true);
 }
 async function refresh(){try{const world=await api("/api/state");renderWorld(world);$("connectionStatus").textContent="SERVER CONNECTED · SYNCED";}catch(e){$("connectionStatus").textContent="SERVER NOT REACHABLE";$("aiStatusTitle").textContent="World server unavailable";$("aiStatusSub").textContent="Start the backend to load the city";}}
 async function control(payload){try{await api("/api/control",{method:"POST",body:JSON.stringify(payload)});await refresh();}catch(e){toast(e.message);}}
 function openChat(p){state.chatResident=p.id;$("chatTitle").textContent="Conversation with "+p.name;$("chatLog").innerHTML='<div class="chat-system">Speak to '+esc(p.name)+' directly. Their response is shaped by their personality and memories; they can disagree with your suggestions.</div>';$("chatInput").value="";$("chatModal").hidden=false;$("chatInput").focus();}
-async function sendChat(event){event.preventDefault();const input=$("chatInput"),message=input.value.trim();if(!message||!state.chatResident)return;const send=$("sendChat");send.disabled=true;const log=$("chatLog");log.insertAdjacentHTML("beforeend",'<div class="chat-message user">'+esc(message)+'</div>');input.value="";log.scrollTop=log.scrollHeight;const wait=document.createElement("div");wait.className="chat-message resident";wait.textContent="Thinking…";log.appendChild(wait);try{const result=await api("/api/residents/"+state.chatResident+"/interact",{method:"POST",body:JSON.stringify({message})});wait.textContent=result.reply||"I am not sure what to say.";log.scrollTop=log.scrollHeight;delete state.profileCache[state.chatResident];await refresh();await loadResidentProfile(state.chatResident);}catch(e){wait.textContent=e.message;toast(e.message);}finally{send.disabled=false;input.focus();}}
+async function sendChat(event){event.preventDefault();const input=$("chatInput"),message=input.value.trim();if(!message||!state.chatResident)return;const send=$("sendChat");send.disabled=true;const log=$("chatLog");log.insertAdjacentHTML("beforeend",'<div class="chat-message user">'+esc(message)+'</div>');input.value="";log.scrollTop=log.scrollHeight;const wait=document.createElement("div");wait.className="chat-message resident";wait.textContent="Thinking…";log.appendChild(wait);try{const result=await api("/api/residents/"+state.chatResident+"/interact",{method:"POST",body:JSON.stringify({message})});wait.textContent=result.reply||"I am not sure what to say.";log.scrollTop=log.scrollHeight;delete state.profileCache[state.chatResident];await refresh();await refreshActivity();await loadResidentProfile(state.chatResident);}catch(e){wait.textContent=e.message;toast(e.message);}finally{send.disabled=false;input.focus();}}
 $("pauseBtn").onclick=()=>control({running:state.world?!state.world.running:true});
 document.querySelectorAll("[data-speed]").forEach(b=>b.onclick=()=>{state.speed=Number(b.dataset.speed);document.querySelectorAll("[data-speed]").forEach(x=>x.classList.toggle("active",x===b));control({speed:state.speed});});
 $("citizenSearch").addEventListener("input",renderDirectory);$("citizenFilter").addEventListener("change",renderDirectory);
+$("feedFilters").addEventListener("click",event=>{const button=event.target.closest("[data-feed-filter]");if(button)chooseFeedFilter(button.dataset.feedFilter);});
+$("feedLiveToggle").addEventListener("click",()=>{state.feedLive=!state.feedLive;renderActivityFeed(true);if(state.feedLive)refreshActivity();});
+$("feedNewCount").addEventListener("click",()=>{state.feedUnread=0;$("activityFeed").scrollTo({top:0,behavior:"smooth"});renderActivityFeed(true);});
+$("activityFeed").addEventListener("scroll",()=>{if($("activityFeed").scrollTop<24&&state.feedUnread){state.feedUnread=0;renderActivityFeed(true);}});
+$("activityFeed").addEventListener("click",event=>{const row=event.target.closest("[data-resident-id]");if(!row||!state.world)return;const id=Number(row.dataset.residentId),person=state.world.residents.find(x=>x.id===id);if(!person)return;state.selected=id;state.followId=id;renderResident();renderDirectory();renderMap();toast("Following "+person.name);});
 $("mapPeople").onclick=()=>{state.showMood=false;$("mapPeople").classList.add("active");$("mapHeat").classList.remove("active");renderMap();};
 $("mapHeat").onclick=()=>{state.showMood=true;$("mapHeat").classList.add("active");$("mapPeople").classList.remove("active");renderMap();};
 $("mapReset").onclick=()=>{state.zoom=1;state.followId=null;renderMap();};
@@ -335,8 +415,8 @@ $("chatModal").addEventListener("click",e=>{if(e.target===$("chatModal"))$("chat
 $("chatForm").addEventListener("submit",sendChat);
 document.querySelectorAll("[data-chat-prompt]").forEach(button=>button.addEventListener("click",()=>{$("chatInput").value=button.dataset.chatPrompt||"";$("chatInput").focus();}));
 $("peopleNav").onclick=()=>{$("directory").scrollIntoView({behavior:"smooth",block:"center"});};
-$("eventsNav").onclick=()=>{$("timeline").scrollIntoView({behavior:"smooth",block:"center"});};
-$("settingsBtn").onclick=()=>toast("Server settings: configure Ollama in your backend environment, never in this browser.");
+$("eventsNav").onclick=()=>{$("activityPanel").scrollIntoView({behavior:"smooth",block:"center"});};
+$("settingsBtn").onclick=()=>toast("Local simulation · Ollama · saved to SQLite");
 canvas.addEventListener("click",e=>{
  if(!state.world)return;const rect=canvas.getBoundingClientRect();const px=(e.clientX-rect.left)*1200/rect.width,py=(e.clientY-rect.top)*760/rect.height;
  let nearest=24,match=null;
@@ -344,8 +424,9 @@ canvas.addEventListener("click",e=>{
  if(match){state.selected=match.id;state.followId=match.id;renderResident();renderDirectory();renderMap();}
 });
 $("chatModal").hidden=true;
-refresh();
-function animate(){renderMap();state.animationFrame=requestAnimationFrame(animate);}
+refresh();refreshActivity();
+function animate(now){if(now-state.lastFrameTime>33){renderMap();state.lastFrameTime=now;}state.animationFrame=requestAnimationFrame(animate);}
 state.animationFrame=requestAnimationFrame(animate);
-state.poll=setInterval(refresh,1000);
+state.poll=setInterval(refresh,1400);
+state.feedTimer=setInterval(()=>{if(state.feedLive)refreshActivity();},2200);
 })();
