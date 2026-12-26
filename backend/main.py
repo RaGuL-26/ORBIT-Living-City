@@ -67,6 +67,11 @@ def db_init() -> None:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("CREATE TABLE IF NOT EXISTS residents (id INTEGER PRIMARY KEY, data TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, kind TEXT NOT NULL, message TEXT NOT NULL)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS agent_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, category TEXT NOT NULL,
+            status TEXT NOT NULL, resident_id INTEGER, resident_name TEXT, message TEXT NOT NULL, detail TEXT
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_agent_logs_created ON agent_logs(id DESC)")
         conn.execute("CREATE TABLE IF NOT EXISTS world_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         conn.commit()
     with connect_db() as conn:
@@ -157,6 +162,21 @@ def seed_residents(conn: sqlite3.Connection) -> None:
 
 def add_event_db(conn: sqlite3.Connection, kind: str, message: str) -> None:
     conn.execute("INSERT INTO events(created_at, kind, message) VALUES(?, ?, ?)", (datetime.now(timezone.utc).isoformat(), kind, message))
+
+
+def add_agent_log(category: str, status: str, message: str, *, resident_id: int | None = None, resident_name: str | None = None, detail: str | None = None) -> None:
+    """Persist concise activity; never store prompts or private model reasoning."""
+    try:
+        with connect_db() as conn:
+            conn.execute(
+                "INSERT INTO agent_logs(created_at, category, status, resident_id, resident_name, message, detail) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                (datetime.now(timezone.utc).isoformat(), category[:24], status[:24], resident_id,
+                 (resident_name or "")[:80] or None, message[:500], (detail or "")[:1000] or None),
+            )
+            conn.commit()
+    except sqlite3.Error:
+        # Logging must never interrupt a resident's simulation turn.
+        pass
 
 
 def load_people(conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -268,6 +288,8 @@ def ai_is_enabled() -> bool:
 
 async def refresh_ollama_status() -> bool:
     """Check whether the local Ollama service and configured model are available."""
+    first_check = world.get("provider_checked_at", 0.0) == 0.0
+    previous_available = bool(world.get("model_available"))
     try:
         async with httpx.AsyncClient(timeout=4.0) as session:
             response = await session.get(f"{OLLAMA_BASE_URL}/api/tags")
@@ -283,11 +305,17 @@ async def refresh_ollama_status() -> bool:
             world["last_ai_error"] = f"Model {OLLAMA_MODEL} is not installed. Run: ollama pull {OLLAMA_MODEL}"
         else:
             world["last_ai_error"] = f"No Ollama models found. Run: ollama pull {OLLAMA_MODEL}"
+        if first_check or available != previous_available:
+            status = "ONLINE" if available else "OFFLINE"
+            message = f"{OLLAMA_MODEL} is ready on the local Ollama service." if available else (world.get("last_ai_error") or "Local model unavailable.")
+            add_agent_log("OLLAMA", status, message)
         return available
     except Exception:
         world["model_available"] = False
         world["provider_checked_at"] = time.time()
         world["last_ai_error"] = "Ollama is not reachable. Open the Ollama app or run 'ollama serve'."
+        if first_check or previous_available:
+            add_agent_log("OLLAMA", "OFFLINE", world["last_ai_error"])
         return False
 
 
@@ -392,10 +420,12 @@ async def execute_agent_turn(person_id: int) -> None:
     p = next((x for x in people if x["id"] == person_id), None)
     if not p:
         return
+    add_agent_log("MODEL", "REQUEST", f"{p['name']} sent a decision request to {OLLAMA_MODEL}.", resident_id=p["id"], resident_name=p["name"])
     try:
         decision = await call_resident_brain(p, people)
     except Exception as exc:
         world["last_ai_error"] = str(exc)[:240]
+        add_agent_log("MODEL", "ERROR", f"Request for {p['name']} failed: {str(exc)[:300]}", resident_id=p["id"], resident_name=p["name"])
         return
     action = decision["action"]
     p["goal"] = str(decision.get("goal") or "Thinking about what to do next")[:100]
@@ -452,6 +482,11 @@ async def execute_agent_turn(person_id: int) -> None:
         msg += f' “{dialogue}”'
     if target:
         msg = f"{p['name']} · {action.replace('_', ' ')} · {target['name']}. {p['goal']}"
+    decision_log = f"{p['name']} chose to {action.replace('_', ' ')}"
+    if target and action in {"socialize", "help", "argue", "reconcile"}:
+        decision_log += f" with {target['name']}"
+    decision_log += f". {p['goal']}"
+    add_agent_log("DECISION", "SUCCESS", decision_log, resident_id=p["id"], resident_name=p["name"], detail=dialogue or None)
     async with db_lock:
         with connect_db() as conn:
             save_person(conn, p)
@@ -533,8 +568,10 @@ async def lifespan(app: FastAPI):
     global worker_task
     await asyncio.to_thread(db_init)
     await refresh_ollama_status()
+    add_agent_log("SYSTEM", "ONLINE", "ORBIT simulation server started.")
     worker_task = asyncio.create_task(simulation_loop())
     yield
+    add_agent_log("SYSTEM", "OFFLINE", "ORBIT simulation server stopped.")
     if worker_task:
         worker_task.cancel()
         try:
@@ -598,6 +635,36 @@ async def get_state():
     }
 
 
+@app.get("/api/logs")
+async def get_agent_logs(limit: int = 150, category: str | None = None):
+    limit = max(1, min(500, limit))
+    params: list[Any] = []
+    where = ""
+    if category and category.upper() != "ALL":
+        where = " WHERE category = ?"
+        params.append(category.upper())
+    with connect_db() as conn:
+        rows = conn.execute(
+            "SELECT id, created_at, category, status, resident_id, resident_name, message, detail "
+            "FROM agent_logs" + where + " ORDER BY id DESC LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+        totals = conn.execute(
+            "SELECT COUNT(*) AS total, "
+            "SUM(CASE WHEN category='MODEL' AND status='REQUEST' THEN 1 ELSE 0 END) AS requests, "
+            "SUM(CASE WHEN category='DECISION' THEN 1 ELSE 0 END) AS decisions, "
+            "SUM(CASE WHEN category='CHAT' THEN 1 ELSE 0 END) AS chats, "
+            "SUM(CASE WHEN status='ERROR' THEN 1 ELSE 0 END) AS errors "
+            "FROM agent_logs"
+        ).fetchone()
+    return {
+        "items": [dict(row) for row in rows],
+        "summary": {key: int(totals[key] or 0) for key in ("total", "requests", "decisions", "chats", "errors")},
+        "model": OLLAMA_MODEL, "enabled": ai_is_enabled(), "detail": world.get("last_ai_error"),
+        "ai_decisions": world["ai_decisions"], "tick_count": world["tick_count"],
+    }
+
+
 @app.get("/api/residents/{person_id}")
 async def resident_detail(person_id: int):
     person = get_person(person_id)
@@ -615,6 +682,7 @@ async def simulation_control(payload: ControlRequest):
     with connect_db() as conn:
         store_meta(conn)
         conn.commit()
+    add_agent_log("SYSTEM", "INFO", ("Simulation resumed." if world["running"] else "Simulation paused.") + f" Speed: {world['speed']}×.")
     return {"running": world["running"], "speed": world["speed"]}
 
 
@@ -627,6 +695,7 @@ async def interact(person_id: int, payload: InteractRequest):
     p = get_person(person_id)
     if not p:
         raise HTTPException(404, "Resident not found")
+    add_agent_log("CHAT", "REQUEST", f"Observer sent a message to {p['name']}.", resident_id=p["id"], resident_name=p["name"])
     try:
         reply = await generate_model_text(
             (
@@ -642,7 +711,9 @@ async def interact(person_id: int, payload: InteractRequest):
             max_output_tokens=160,
         )
     except Exception as exc:
+        add_agent_log("CHAT", "ERROR", f"Conversation with {p['name']} failed: {str(exc)[:300]}", resident_id=p["id"], resident_name=p["name"])
         raise HTTPException(502, f"Model request failed: {str(exc)[:220]}") from exc
+    add_agent_log("CHAT", "SUCCESS", f"{p['name']} replied to the observer.", resident_id=p["id"], resident_name=p["name"], detail=reply)
     add_memory(p, f"Observer said: {payload.message[:100]} — I replied: {reply[:100]}")
     with connect_db() as conn:
         save_person(conn, p)
@@ -667,6 +738,11 @@ async def think_now(person_id: int):
 @app.get("/")
 async def index():
     return FileResponse(STATIC / "index.html")
+
+
+@app.get("/logs")
+async def logs_page():
+    return FileResponse(STATIC / "logs.html")
 
 
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="frontend")
