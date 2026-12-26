@@ -639,15 +639,16 @@ async def run_ollama_preflight(reason: str = "startup") -> bool:
             return False
         try:
             reply=await generate_model_text(
-                "You are an ORBIT startup connectivity probe. Return exactly ORBIT_READY and nothing else.",
-                "Respond with exactly this token: ORBIT_READY",
-                max_output_tokens=12,
+                "You are checking that a local language model is responding. Give a brief, natural acknowledgement.",
+                "Please confirm that you are ready to help ORBIT.",
+                max_output_tokens=32,
                 temperature=0.0,
                 request_kind="inference_preflight",
             )
-            normalized=re.sub(r"[^A-Z_]","",reply.upper())
-            if "ORBIT_READY" not in normalized:
-                raise RuntimeError(f"Ollama returned a response, but it did not pass the ORBIT probe. Received: {reply[:100]}")
+            # A successful HTTP 200 with non-empty assistant content proves inference works.
+            # Do not require an exact sentinel: small local instruct models may paraphrase it.
+            if not isinstance(reply,str) or not reply.strip():
+                raise RuntimeError("Ollama returned an empty assistant response.")
         except Exception as exc:
             message=f"Ollama inference preflight failed: {str(exc)[:300]}"
             world["model_inference_ready"]=False

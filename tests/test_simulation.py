@@ -102,13 +102,29 @@ def test_preflight_unlocks_residents_only_after_a_real_probe_reply(city, monkeyp
         return True
     async def inference(*args, **kwargs):
         assert kwargs["request_kind"] == "inference_preflight"
-        return "ORBIT_READY"
+        # Real Qwen3 output can paraphrase the probe instead of echoing a magic token.
+        return "Hmm, the user is asking me to confirm that I am ready to help ORBIT."
     monkeypatch.setattr(city, "refresh_ollama_status", tags)
     monkeypatch.setattr(city, "generate_model_text", inference)
     result = asyncio.run(city.run_ollama_preflight("test"))
     assert result is True
     assert city.ai_is_enabled() is True
     assert city.world["preflight_error"] is None
+
+
+
+def test_preflight_rejects_an_empty_assistant_response(city, monkeypatch):
+    async def tags():
+        city.world["model_available"] = True
+        return True
+    async def inference(*args, **kwargs):
+        return "   "
+    monkeypatch.setattr(city, "refresh_ollama_status", tags)
+    monkeypatch.setattr(city, "generate_model_text", inference)
+    result = asyncio.run(city.run_ollama_preflight("test"))
+    assert result is False
+    assert city.ai_is_enabled() is False
+    assert "empty assistant response" in city.world["preflight_error"]
 
 
 def test_failed_preflight_keeps_all_resident_ai_locked(city, monkeypatch):
