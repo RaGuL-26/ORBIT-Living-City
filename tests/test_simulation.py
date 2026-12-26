@@ -19,6 +19,11 @@ def city(tmp_path, monkeypatch):
         "ai_cursor": 0,
         "ai_decisions": 0,
         "last_ai_error": None,
+        "model_available": False,
+        "model_inference_ready": False,
+        "provider_checked_at": 0.0,
+        "preflight_checked_at": 0.0,
+        "preflight_error": None,
     })
     sim.db_init()
     yield sim
@@ -78,12 +83,46 @@ def test_public_resident_record_does_not_leak_private_prompt_context(city):
     assert "personality" not in record
 
 
-def test_ai_is_disabled_until_local_ollama_model_is_confirmed(city):
+def test_ai_is_disabled_until_local_inference_preflight_passes(city):
     city.world["model_available"] = False
+    city.world["model_inference_ready"] = False
     assert city.ai_is_enabled() is False
 
+    # /api/tags proves only that the model is installed, not that /api/chat works.
     city.world["model_available"] = True
+    assert city.ai_is_enabled() is False
+
+    city.world["model_inference_ready"] = True
     assert city.ai_is_enabled() is True
+
+
+def test_preflight_unlocks_residents_only_after_a_real_probe_reply(city, monkeypatch):
+    async def tags():
+        city.world["model_available"] = True
+        return True
+    async def inference(*args, **kwargs):
+        assert kwargs["request_kind"] == "inference_preflight"
+        return "ORBIT_READY"
+    monkeypatch.setattr(city, "refresh_ollama_status", tags)
+    monkeypatch.setattr(city, "generate_model_text", inference)
+    result = asyncio.run(city.run_ollama_preflight("test"))
+    assert result is True
+    assert city.ai_is_enabled() is True
+    assert city.world["preflight_error"] is None
+
+
+def test_failed_preflight_keeps_all_resident_ai_locked(city, monkeypatch):
+    async def tags():
+        city.world["model_available"] = True
+        return True
+    async def inference(*args, **kwargs):
+        raise RuntimeError("model returned no content")
+    monkeypatch.setattr(city, "refresh_ollama_status", tags)
+    monkeypatch.setattr(city, "generate_model_text", inference)
+    result = asyncio.run(city.run_ollama_preflight("test"))
+    assert result is False
+    assert city.ai_is_enabled() is False
+    assert "no content" in city.world["preflight_error"]
 
 def test_resident_walks_toward_destination_each_world_tick(city):
     person = city.get_person(1)
