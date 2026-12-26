@@ -334,13 +334,14 @@ async def generate_model_text(
             {"role": "user", "content": input_text},
         ],
         "stream": False,
+        "think": False,
         "keep_alive": "10m",
-        "options": {"temperature": 0.45, "num_predict": max_output_tokens},
+        "options": {"temperature": 0.2 if json_mode else 0.45, "num_predict": max_output_tokens},
     }
     if json_mode:
         payload["format"] = "json"
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(150.0, connect=5.0)) as session:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=5.0)) as session:
             response = await session.post(f"{OLLAMA_BASE_URL}/api/chat", json=payload)
             response.raise_for_status()
             data = response.json()
@@ -348,10 +349,75 @@ async def generate_model_text(
         raise RuntimeError("Cannot connect to Ollama. Start the Ollama app and make sure it is running.") from exc
     except httpx.HTTPStatusError as exc:
         raise RuntimeError(f"Ollama returned HTTP {exc.response.status_code}: {exc.response.text[:220]}") from exc
-    content = data.get("message", {}).get("content", "")
-    if not content:
-        raise RuntimeError("Ollama returned an empty response.")
-    return str(content).strip()
+    message = data.get("message") or {}
+    content = message.get("content") or ""
+    if not isinstance(content, str) or not content.strip():
+        # Keep diagnostics, never expose the model's private thinking text.
+        done_reason = data.get("done_reason") or "unknown"
+        eval_count = data.get("eval_count")
+        thinking_words = len(str(message.get("thinking") or "").split())
+        diagnostic = f" Ollama finish reason: {done_reason}."
+        if eval_count is not None:
+            diagnostic += f" Generated tokens: {eval_count}."
+        if thinking_words:
+            diagnostic += f" Separate thinking trace returned ({thinking_words} words) but no final answer."
+        raise RuntimeError("Ollama returned no final response." + diagnostic)
+    return content.strip()
+
+
+def parse_json_object(output: str) -> dict[str, Any]:
+    """Accept a JSON object even when the model adds fences or a short preamble."""
+    text = str(output or "").strip().lstrip("\ufeff")
+    if text.startswith("'''"):
+        text = text.split("\n", 1)[-1]
+        if text.rstrip().endswith("'''"):
+            text = text.rstrip()[:-3].rstrip()
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except (ValueError, TypeError):
+        pass
+    decoder = json.JSONDecoder()
+    for index, character in enumerate(text):
+        if character != "{":
+            continue
+        try:
+            parsed, _ = decoder.raw_decode(text[index:])
+        except (ValueError, TypeError):
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    raise RuntimeError("The model did not return a usable JSON decision object.")
+
+
+def normalize_decision(output: str) -> dict[str, Any]:
+    action = parse_json_object(output)
+    if isinstance(action.get("decision"), dict):
+        action = action["decision"]
+    allowed = {"work", "rest", "socialize", "go_home", "shop", "help", "investigate", "avoid", "argue", "reconcile", "report", "wait"}
+    if action.get("action") not in allowed:
+        action["action"] = "wait"
+    for key in ("goal", "emotion", "dialogue", "memory"):
+        value = action.get(key)
+        action[key] = value.strip() if isinstance(value, str) else ""
+    action["goal"] = action["goal"][:100] or "Thinking about what to do next"
+    action["emotion"] = action["emotion"][:30] or "steady"
+    action["dialogue"] = action["dialogue"][:160]
+    action["memory"] = action["memory"][:180]
+    target = action.get("target_resident_id")
+    if isinstance(target, bool) or not isinstance(target, int):
+        action["target_resident_id"] = None
+    if action.get("relationship_change") not in {"meet", "friendly", "tense", "mend", "none"}:
+        action["relationship_change"] = "none"
+    for key in ("happiness_delta", "stress_delta"):
+        value = action.get(key, 0)
+        try:
+            value = int(value) if not isinstance(value, bool) else 0
+        except (ValueError, TypeError, OverflowError):
+            value = 0
+        action[key] = max(-4, min(4, value))
+    return action
 
 
 def decision_schema_prompt(p: dict[str, Any], nearby: list[dict[str, Any]]) -> str:
@@ -400,33 +466,24 @@ async def call_resident_brain(p: dict[str, Any], people: list[dict[str, Any]]) -
         json_mode=True,
         max_output_tokens=350,
     )
-    try:
-        action = json.loads(output)
-    except (ValueError, TypeError) as exc:
-        raise RuntimeError("The model returned an invalid decision object.") from exc
-    allowed = {"work", "rest", "socialize", "go_home", "shop", "help", "investigate", "avoid", "argue", "reconcile", "report", "wait"}
-    if action.get("action") not in allowed:
-        action["action"] = "wait"
-    action["happiness_delta"] = max(-4, min(4, int(action.get("happiness_delta", 0))))
-    action["stress_delta"] = max(-4, min(4, int(action.get("stress_delta", 0))))
-    return action
+    return normalize_decision(output)
 
 
-async def execute_agent_turn(person_id: int) -> None:
+async def execute_agent_turn(person_id: int) -> bool:
     def read_snapshot() -> list[dict[str, Any]]:
         with connect_db() as conn:
             return load_people(conn)
     people = await asyncio.to_thread(read_snapshot)
     p = next((x for x in people if x["id"] == person_id), None)
     if not p:
-        return
+        return False
     add_agent_log("MODEL", "REQUEST", f"{p['name']} sent a decision request to {OLLAMA_MODEL}.", resident_id=p["id"], resident_name=p["name"])
     try:
         decision = await call_resident_brain(p, people)
     except Exception as exc:
         world["last_ai_error"] = str(exc)[:240]
         add_agent_log("MODEL", "ERROR", f"Request for {p['name']} failed: {str(exc)[:300]}", resident_id=p["id"], resident_name=p["name"])
-        return
+        return False
     action = decision["action"]
     p["goal"] = str(decision.get("goal") or "Thinking about what to do next")[:100]
     p["mood"] = str(decision.get("emotion") or "steady")[:30]
@@ -497,6 +554,7 @@ async def execute_agent_turn(person_id: int) -> None:
             world["last_ai_error"] = None
             store_meta(conn)
             conn.commit()
+    return True
 
 
 def advance_world() -> list[int]:
@@ -743,7 +801,9 @@ async def think_now(person_id: int):
     p = get_person(person_id)
     if not p:
         raise HTTPException(404, "Resident not found")
-    await execute_agent_turn(person_id)
+    succeeded = await execute_agent_turn(person_id)
+    if not succeeded:
+        raise HTTPException(502, world.get("last_ai_error") or "Resident decision failed. Check /logs for details.")
     return {"resident": public_person(get_person(person_id) or p), "ai_decisions": world["ai_decisions"]}
 
 

@@ -124,3 +124,51 @@ def test_agent_activity_logs_are_persisted_and_summarized(city):
     assert result["summary"]["requests"] == 1
     assert result["summary"]["decisions"] == 1
     assert result["items"][0]["detail"] == "I should check on my neighbour."
+
+
+def test_normalize_decision_accepts_fenced_json_and_clamps_values(city):
+    output = chr(96) * 3 + 'json\n{"action":"socialize","goal":"Check on a neighbour","emotion":"curious","target_resident_id":"12","relationship_change":"friendly","happiness_delta":9,"stress_delta":"-7","memory":"I reached out."}\n' + chr(96) * 3
+    result = city.normalize_decision(output)
+    assert result["action"] == "socialize"
+    assert result["target_resident_id"] is None
+    assert result["relationship_change"] == "friendly"
+    assert result["happiness_delta"] == 4
+    assert result["stress_delta"] == -4
+    assert result["goal"] == "Check on a neighbour"
+
+
+def test_normalize_decision_recovers_json_after_short_preamble(city):
+    result = city.normalize_decision('Here is the resident decision:\n{"action":"rest","goal":"Take a break"}')
+    assert result["action"] == "rest"
+    assert result["goal"] == "Take a break"
+    assert result["happiness_delta"] == 0
+
+
+def test_generate_model_text_disables_thinking_in_ollama_chat(city, monkeypatch):
+    captured = {}
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+        def json(self):
+            return {"message": {"content": "Hello from Orbit."}, "done_reason": "stop"}
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+        async def post(self, url, json):
+            captured["url"] = url
+            captured["payload"] = json
+            return FakeResponse()
+
+    monkeypatch.setattr(city.httpx, "AsyncClient", FakeClient)
+    result = asyncio.run(city.generate_model_text("system", "user", json_mode=True, max_output_tokens=120))
+    assert result == "Hello from Orbit."
+    assert captured["url"].endswith("/api/chat")
+    assert captured["payload"]["think"] is False
+    assert captured["payload"]["format"] == "json"
+    assert captured["payload"]["stream"] is False
