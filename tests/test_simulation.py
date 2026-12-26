@@ -507,6 +507,13 @@ def test_agent_turn_applies_result_to_latest_resident_state(city,monkeypatch):
 
 
 
+
+def test_case_report_page_is_a_real_navigable_html_page(city):
+    response=asyncio.run(city.case_report_page(4))
+    assert response.path.endswith("case.html")
+    assert response.media_type == "text/html"
+
+
 def test_case_journal_migration_preserves_old_cases_and_adds_timeline(city):
     people = city.load_people(city.connect_db())
     with city.connect_db() as conn:

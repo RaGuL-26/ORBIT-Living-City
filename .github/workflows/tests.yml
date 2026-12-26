@@ -19,3 +19,4 @@ jobs:
           node-version: "22"
       - run: node --check frontend/app.js
       - run: node --check frontend/logs.js
+      - run: node --check frontend/case.js

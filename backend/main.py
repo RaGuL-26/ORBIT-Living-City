@@ -722,6 +722,12 @@ async def generate_model_text(
             done_reason=data.get("done_reason"),
         )
         return content.strip()
+    except asyncio.CancelledError:
+        finish_model_request(
+            request_id,"failed",int((time.perf_counter()-(sent_at or queued_at))*1000),
+            http_status=http_status,error="Request cancelled before an Ollama response was received.",
+        )
+        raise
     except httpx.ConnectError as exc:
         error="Cannot connect to Ollama. Start the Ollama app and make sure it is running."
         finish_model_request(request_id,"failed",int((time.perf_counter()-(sent_at or queued_at))*1000),http_status=http_status,error=error)
