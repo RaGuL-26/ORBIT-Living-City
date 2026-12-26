@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0a1017"><title>ORBIT — Living City</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div class="app-shell">
+  <aside class="rail">
+    <a class="brand" href="#" aria-label="Orbit home"><span class="brand-mark">O</span><span>ORBIT</span></a>
+    <div class="rail-label">WORLD</div>
+    <button class="rail-btn active" title="Living city"><span>⌂</span><small>City</small></button>
+    <button class="rail-btn" id="peopleNav" title="Residents"><span>◉</span><small>People</small></button>
+    <button class="rail-btn" id="eventsNav" title="Timeline"><span>≋</span><small>Stories</small></button>
+    <div class="rail-spacer"></div>
+    <div class="rail-status"><i id="railDot"></i><small id="railAi">AI OFF</small></div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <div class="crumb"><span class="crumb-dim">WORLD SIMULATION</span><span class="crumb-slash">/</span><strong>ORBIT CITY</strong><span class="live-pill"><i></i> LIVE WORLD</span></div>
+      <div class="top-actions"><div class="world-clock"><span class="clock-icon">◷</span><span id="clock">DAY 01 · 07:00</span></div><button class="icon-btn" id="settingsBtn" title="Simulation settings">⚙</button><div class="user-chip"><span class="user-avatar">R</span><span>Observer</span></div></div>
+    </header>
+    <section class="welcome-row">
+      <div><div class="eyebrow">A WORLD IN MOTION <span class="eyebrow-line"></span></div><h1>Every life leaves a trace<span class="accent">.</span></h1><p class="welcome-copy">250 people. Their own minds, histories and choices. Watch a city become a society.</p></div>
+      <div class="world-controls"><div class="ai-status" id="aiStatus"><span class="ai-pulse"></span><div><b id="aiStatusTitle">AI brain disconnected</b><small id="aiStatusSub">Add your API key to enable agent minds</small></div></div><div class="control-group"><button id="pauseBtn" class="control-primary">Ⅱ Pause</button><button class="speed-btn active" data-speed="1">1×</button><button class="speed-btn" data-speed="3">3×</button><button class="speed-btn" data-speed="8">8×</button></div></div>
+    </section>
+    <section class="stats-grid">
+      <article class="stat-card"><div class="stat-top"><span>POPULATION</span><span class="stat-icon mint">◉</span></div><div class="stat-value" id="population">250</div><div class="stat-foot">citizens in the city</div></article>
+      <article class="stat-card"><div class="stat-top"><span>HAPPINESS INDEX</span><span class="stat-icon gold">✳</span></div><div class="stat-value" id="happiness">—<em>%</em></div><div class="stat-foot">city-wide wellbeing</div></article>
+      <article class="stat-card"><div class="stat-top"><span>EMPLOYED RIGHT NOW</span><span class="stat-icon blue">⌁</span></div><div class="stat-value" id="working">—</div><div class="stat-foot">at their place of work</div></article>
+      <article class="stat-card"><div class="stat-top"><span>ACTIVE CASES</span><span class="stat-icon coral">⚑</span></div><div class="stat-value" id="cases">0</div><div class="stat-foot">open investigations</div></article>
+      <article class="stat-card stat-ai"><div class="stat-top"><span>AI DECISIONS</span><span class="stat-icon violet">✧</span></div><div class="stat-value" id="aiTurns">0</div><div class="stat-foot" id="aiTurnFoot">resident minds have acted</div></article>
+    </section>
+    <section class="content-grid">
+      <section class="city-panel panel">
+        <div class="panel-header">
+          <div><div class="section-kicker">THE LIVING MAP</div><h2>Orbit, from above</h2><div class="panel-sub" id="mapCaption">Central district · 8 neighbourhoods</div></div>
+          <div class="map-tools"><button class="map-tool active" id="mapPeople">◉ People</button><button class="map-tool" id="mapHeat">◌ Mood heat</button><button class="map-tool" id="mapReset">↗ Reset view</button></div>
+        </div>
+        <div class="map-stage"><canvas id="cityMap" width="1200" height="760" aria-label="Interactive map of Orbit. Click a resident to inspect them."></canvas><div class="map-overlay top-left"><span class="map-live-dot"></span><span id="mapLiveText">WORLD SIMULATION ACTIVE</span></div><div class="map-overlay bottom-left"><span class="map-coord">35° 41' N</span><span class="map-divider"></span><span class="map-coord">139° 41' E</span></div><div class="map-zoom"><button id="zoomIn">+</button><button id="zoomOut">−</button></div><div class="map-tooltip" id="mapTooltip"></div></div>
+        <div class="district-strip"><div class="district-heading">NEIGHBOURHOODS</div><div class="district-list" id="districts"></div></div>
+      </section>
+      <aside class="right-column">
+        <section class="panel citizen-panel">
+          <div class="panel-header compact"><div><div class="section-kicker">INDIVIDUAL STORY</div><h2>Resident dossier</h2></div><span class="record-id" id="recordId">#0001</span></div>
+          <div id="residentDetail" class="resident-detail"><div class="loading-state">Loading resident records…</div></div>
+        </section>
+        <section class="panel directory-panel" id="directory">
+          <div class="panel-header compact"><div><div class="section-kicker">THE PEOPLE</div><h2>Citizen directory</h2></div><span class="count-badge" id="directoryCount">250</span></div>
+          <div class="directory-tools"><label class="search-box"><span>⌕</span><input id="citizenSearch" placeholder="Find someone..." autocomplete="off"></label><select id="citizenFilter"><option value="all">Everyone</option><option value="work">Working</option><option value="home">At home</option><option value="social">Social</option><option value="sleep">Sleeping</option><option value="detained">In custody</option></select></div>
+          <div class="citizen-list" id="citizenList"></div>
+        </section>
+      </aside>
+    </section>
+    <section class="bottom-grid">
+      <section class="panel timeline-panel" id="timeline">
+        <div class="panel-header compact"><div><div class="section-kicker">WHAT'S HAPPENING</div><h2>City timeline</h2></div><span class="timeline-live"><i></i> UPDATING</span></div>
+        <div class="timeline-list" id="timelineList"></div>
+      </section>
+      <section class="panel brain-panel">
+        <div class="panel-header compact"><div><div class="section-kicker">THE COLLECTIVE MIND</div><h2>AI brain activity</h2></div><span class="brain-orb">✧</span></div>
+        <div class="brain-content"><div class="brain-ring"><div class="brain-ring-inner"><span>AI</span><small>CORE</small></div></div><div class="brain-info"><strong id="brainHeadline">Waiting for a model</strong><p id="brainCopy">Connect an API key on the server. Each resident will then receive individual model-driven turns with their own memory and relationships.</p><div class="brain-progress"><div><span>RESIDENTS WITH MEMORIES</span><b id="memoryProgress">0 / 250</b></div><div class="progress-track"><i id="memoryBar"></i></div></div></div></div>
+        <div class="brain-footer"><span><i class="tiny-dot"></i> INDIVIDUAL AGENT SCHEDULER</span><span id="modelName">MODEL · NOT CONNECTED</span></div>
+      </section>
+    </section>
+    <footer class="footer"><span>ORBIT / LIVING CITY <b>BUILD 0.2</b></span><span>SIMULATION STATE SAVED BY SERVER</span><span id="connectionStatus">CONNECTING TO WORLD SERVER…</span></footer>
+  </main>
+</div>
+<div class="modal-backdrop" id="chatModal" hidden><section class="chat-modal"><div class="chat-head"><div><div class="section-kicker">ONE-TO-ONE CONVERSATION</div><h2 id="chatTitle">Speak with resident</h2></div><button class="icon-btn" id="closeChat">×</button></div><div class="chat-log" id="chatLog"><div class="chat-system">Your message will be sent to the resident's own AI mind, using their personality and memories.</div></div><form id="chatForm" class="chat-form"><input id="chatInput" placeholder="Say something…" maxlength="500" autocomplete="off"><button type="submit" id="sendChat">Send ↗</button></form><div class="chat-note">AI conversations use your configured model API and may incur usage costs.</div></section></div>
+<div class="toast" id="toast"></div>
+<script src="/app.js" defer></script>
+</body></html>

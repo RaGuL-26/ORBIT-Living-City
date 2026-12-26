@@ -1,0 +1,489 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import random
+import sqlite3
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+try:
+    from openai import AsyncOpenAI
+except ImportError:  # The server can still boot in disconnected/demo mode.
+    AsyncOpenAI = None  # type: ignore[assignment,misc]
+
+ROOT = Path(__file__).resolve().parent.parent
+STATIC = ROOT / "frontend"
+DB_PATH = Path(os.getenv("ORBIT_DB_PATH", str(ROOT / "data" / "orbit.sqlite3")))
+MODEL = os.getenv("ORBIT_MODEL", "gpt-6-luna")
+TICK_SECONDS = max(5, int(os.getenv("ORBIT_TICK_SECONDS", "20")))
+AI_DECISIONS_PER_TICK = max(1, min(10, int(os.getenv("ORBIT_DECISIONS_PER_TICK", "2"))))
+AI_CONCURRENCY = max(1, min(5, int(os.getenv("ORBIT_AI_CONCURRENCY", "2"))))
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
+client = AsyncOpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY and AsyncOpenAI else None
+
+FIRST_NAMES = ["Aarav", "Mira", "Kavin", "Ananya", "Ishaan", "Meera", "Arjun", "Nila", "Dev", "Tara", "Rohan", "Diya", "Vikram", "Aditi", "Sanjay", "Priya", "Naveen", "Keerthi", "Aditya", "Janani", "Rahul", "Ira", "Surya", "Lavanya", "Manoj", "Pooja", "Gautham", "Riya", "Ashwin", "Anu", "Kabir", "Sahana", "Varun", "Asha", "Pranav", "Leela"]
+LAST_NAMES = ["Sharma", "Iyer", "Kumar", "Rao", "Menon", "Patel", "Nair", "Reddy", "Das", "Kapoor", "Krishnan", "Thomas", "Bose", "Jain", "Pillai", "Singh", "Varma", "Gupta", "Fernandes", "Mohan", "Balan", "Mistry"]
+JOBS = ["Teacher", "Nurse", "Software engineer", "Shop owner", "Police officer", "Chef", "Driver", "Artist", "Accountant", "Mechanic", "Student", "Journalist", "Builder", "Designer", "Doctor", "Barista", "Electrician", "Lawyer", "Gardener", "Researcher"]
+DISTRICTS = ["Old Quarter", "Market Square", "Riverside", "Tech Park", "Garden Ward", "Harbour", "University Hill", "Central Ward"]
+BUILDINGS = [
+    {"name": "Old Quarter", "x": 80, "y": 90, "w": 230, "h": 142},
+    {"name": "Market Square", "x": 390, "y": 55, "w": 250, "h": 150},
+    {"name": "Tech Park", "x": 790, "y": 85, "w": 250, "h": 165},
+    {"name": "University", "x": 90, "y": 425, "w": 245, "h": 150},
+    {"name": "Hospital", "x": 420, "y": 445, "w": 215, "h": 130},
+    {"name": "Botanic Garden", "x": 790, "y": 420, "w": 245, "h": 160},
+]
+
+DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+db_lock = asyncio.Lock()
+world_lock = asyncio.Lock()
+world: dict[str, Any] = {"day": 1, "minute": 420, "running": True, "speed": 1, "ai_cursor": 0, "ai_decisions": 0, "last_ai_error": None}
+worker_task: asyncio.Task | None = None
+rng = random.Random(20261226)
+
+
+def connect_db() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def db_init() -> None:
+    with connect_db() as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE IF NOT EXISTS residents (id INTEGER PRIMARY KEY, data TEXT NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, kind TEXT NOT NULL, message TEXT NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS world_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.commit()
+    with connect_db() as conn:
+        count = conn.execute("SELECT COUNT(*) FROM residents").fetchone()[0]
+        if count == 0:
+            seed_residents(conn)
+        meta = dict(conn.execute("SELECT key, value FROM world_meta").fetchall())
+        world["day"] = int(meta.get("day", 1))
+        world["minute"] = int(meta.get("minute", 420))
+        world["running"] = meta.get("running", "true") == "true"
+        world["speed"] = int(meta.get("speed", 1))
+        world["ai_cursor"] = int(meta.get("ai_cursor", 0))
+        world["ai_decisions"] = int(meta.get("ai_decisions", 0))
+        if conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0:
+            add_event_db(conn, "CITY", "Welcome to Orbit. 250 residents have a home, a job and a life to build.")
+
+
+def seed_residents(conn: sqlite3.Connection) -> None:
+    records = []
+    for i in range(250):
+        name = f"{FIRST_NAMES[i % len(FIRST_NAMES)]} {LAST_NAMES[(i // len(FIRST_NAMES)) % len(LAST_NAMES)]}"
+        job = JOBS[rng.randrange(len(JOBS))]
+        district = DISTRICTS[i % len(DISTRICTS)]
+        home = [int(95 + rng.random() * 180), int(105 + rng.random() * 125)]
+        p = {
+            "id": i + 1, "name": name, "age": rng.randint(18, 68), "job": job,
+            "district": district, "family_id": i // 3 + 1, "partner_id": None,
+            "friend_ids": [], "relationships": {}, "memories": [],
+            "state": "home", "goal": "Getting ready for the day", "position": home, "home": home,
+            "happiness": rng.randint(48, 94), "energy": rng.randint(55, 98),
+            "stress": rng.randint(8, 52), "trust": rng.randint(45, 93),
+            "money": rng.randint(800, 9000), "case_open": False, "detained_until": 0,
+            "personality": {
+                "openness": rng.choice(["quietly curious", "adventurous", "cautious", "imaginative"]),
+                "temperament": rng.choice(["patient", "quick-witted", "sensitive", "pragmatic", "optimistic"]),
+                "social_style": rng.choice(["reserved", "warm", "outgoing", "selective"]),
+                "ambition": rng.choice(["career-focused", "family-first", "community-minded", "creative"]),
+            },
+        }
+        records.append(p)
+    for i in range(0, 248, 4):
+        records[i]["partner_id"] = i + 2
+        records[i + 1]["partner_id"] = i + 1
+    for p in records:
+        possible = [x["id"] for x in records if x["id"] != p["id"]]
+        p["friend_ids"] = rng.sample(possible, 3)
+        conn.execute("INSERT INTO residents(id, data) VALUES(?, ?)", (p["id"], json.dumps(p)))
+    conn.commit()
+
+
+def add_event_db(conn: sqlite3.Connection, kind: str, message: str) -> None:
+    conn.execute("INSERT INTO events(created_at, kind, message) VALUES(?, ?, ?)", (datetime.now(timezone.utc).isoformat(), kind, message))
+
+
+def load_people(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    return [json.loads(row["data"]) for row in conn.execute("SELECT data FROM residents ORDER BY id").fetchall()]
+
+
+def save_person(conn: sqlite3.Connection, person: dict[str, Any]) -> None:
+    conn.execute("UPDATE residents SET data=? WHERE id=?", (json.dumps(person, ensure_ascii=False), person["id"]))
+
+
+def get_person(person_id: int) -> dict[str, Any] | None:
+    with connect_db() as conn:
+        row = conn.execute("SELECT data FROM residents WHERE id=?", (person_id,)).fetchone()
+    return json.loads(row["data"]) if row else None
+
+
+def public_person(p: dict[str, Any]) -> dict[str, Any]:
+    partner = get_person(int(p["partner_id"])) if p.get("partner_id") else None
+    clean = dict(p)
+    clean["partner_name"] = partner["name"] if partner else "Not partnered"
+    clean["memory_count"] = len(p.get("memories", []))
+    clean.pop("memories", None)
+    clean.pop("personality", None)
+    clean.pop("relationships", None)
+    return clean
+
+
+def get_events(limit: int = 18) -> list[dict[str, str]]:
+    with connect_db() as conn:
+        rows = conn.execute("SELECT created_at, kind, message FROM events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    return [{"time": datetime.fromisoformat(r["created_at"]).astimezone(timezone.utc).strftime("%H:%M"), "kind": r["kind"], "message": r["message"]} for r in rows]
+
+
+def store_meta(conn: sqlite3.Connection) -> None:
+    for key in ("day", "minute", "running", "speed", "ai_cursor", "ai_decisions"):
+        conn.execute("INSERT INTO world_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(world[key]).lower() if isinstance(world[key], bool) else str(world[key])))
+
+
+def clock_text() -> str:
+    return f"{world['minute'] // 60:02d}:{world['minute'] % 60:02d}"
+
+
+def routine(p: dict[str, Any]) -> None:
+    hour = world["minute"] // 60
+    if p.get("detained_until", 0) > world["day"]:
+        p.update(state="detained", goal="Held while the investigation is reviewed", position=[920, 300])
+    elif hour >= 23 or hour < 6:
+        p.update(state="sleep", goal="Sleeping at home", position=[p["home"][0] + rng.randint(-8, 8), p["home"][1] + rng.randint(-7, 7)])
+    elif 6 <= hour < 8:
+        p.update(state="home", goal="Getting ready and having breakfast", position=[p["home"][0], p["home"][1]])
+    elif 8 <= hour < 17:
+        b = BUILDINGS[3] if p["job"] == "Student" else BUILDINGS[1 + (p["id"] % 2)]
+        p.update(state="work", goal=f"Working as a {p['job'].lower()}", position=[b["x"] + rng.randint(25, b["w"] - 25), b["y"] + rng.randint(35, b["h"] - 20)])
+    elif 17 <= hour < 21 and rng.random() < 0.52:
+        p.update(state="social", goal="Spending time in the neighbourhood", position=[rng.randint(300, 760), rng.randint(260, 430)])
+    else:
+        p.update(state="home", goal="Relaxing at home", position=[p["home"][0], p["home"][1]])
+
+
+def add_memory(p: dict[str, Any], memory: str) -> None:
+    if not memory:
+        return
+    memories = p.setdefault("memories", [])
+    memories.append({"day": world["day"], "time": clock_text(), "text": memory[:240]})
+    p["memories"] = memories[-24:]
+
+
+def ai_is_enabled() -> bool:
+    return client is not None and bool(OPENAI_API_KEY)
+
+
+def decision_schema_prompt(p: dict[str, Any], nearby: list[dict[str, Any]]) -> str:
+    memories = p.get("memories", [])[-8:]
+    relationships = p.get("relationships", {})
+    rel_lines = []
+    for rid, rel in list(relationships.items())[-8:]:
+        rel_lines.append(f"Citizen {rid}: {rel.get('label','acquaintance')}, trust {rel.get('trust',50)}")
+    return f"""You are the private decision-making mind of one resident in a persistent life simulation.
+You are NOT the narrator or city controller. Think from this resident's own limited knowledge, priorities and feelings.
+Never invent knowledge about events they did not witness or people they have not met.
+Return one JSON object with exactly these keys:
+action (one of work, rest, socialize, go_home, shop, help, investigate, avoid, argue, reconcile, report, wait),
+goal (short first-person intention, max 100 chars),
+emotion (one or two words),
+dialogue (optional sentence this person might say, max 160 chars),
+target_resident_id (integer or null),
+relationship_change (one of meet, friendly, tense, mend, none),
+memory (one concise first-person memory to keep, max 180 chars),
+happiness_delta (integer from -4 to 4),
+stress_delta (integer from -4 to 4).
+Resident profile:
+{json.dumps({k:p.get(k) for k in ['id','name','age','job','district','personality','happiness','energy','stress','trust','money','state','goal','partner_id','friend_ids']}, ensure_ascii=False)}
+Current world time: day {world['day']}, {clock_text()}.
+Recent personal memories (these are this resident's own memories):
+{json.dumps(memories, ensure_ascii=False)}
+Known relationship notes:
+{json.dumps(rel_lines, ensure_ascii=False)}
+Nearby people they may interact with:
+{json.dumps(nearby, ensure_ascii=False)}
+Make a plausible, modest decision consistent with this person's life. Choices should have trade-offs and continuity. They cannot know another person's private thoughts."""
+
+
+async def call_resident_brain(p: dict[str, Any], people: list[dict[str, Any]]) -> dict[str, Any]:
+    if not ai_is_enabled():
+        raise RuntimeError("OpenAI model is not configured on this server.")
+    x, y = p.get("position", [0, 0])
+    nearby = [
+        {"id": q["id"], "name": q["name"], "state": q["state"], "known": str(q["id"]) in p.get("relationships", {})}
+        for q in people if q["id"] != p["id"] and q["state"] != "detained"
+        and abs(q.get("position", [9999, 9999])[0] - x) + abs(q.get("position", [9999, 9999])[1] - y) < 120
+    ][:8]
+    response = await client.responses.create(
+        model=MODEL,
+        instructions="You are a grounded, continuity-aware simulated person. Return only valid JSON matching the requested fields.",
+        input=decision_schema_prompt(p, nearby),
+        text={"format": {"type": "json_object"}},
+        max_output_tokens=350,
+    )
+    try:
+        action = json.loads(response.output_text)
+    except (ValueError, TypeError) as exc:
+        raise RuntimeError("The model returned an invalid decision object.") from exc
+    allowed = {"work", "rest", "socialize", "go_home", "shop", "help", "investigate", "avoid", "argue", "reconcile", "report", "wait"}
+    if action.get("action") not in allowed:
+        action["action"] = "wait"
+    action["happiness_delta"] = max(-4, min(4, int(action.get("happiness_delta", 0))))
+    action["stress_delta"] = max(-4, min(4, int(action.get("stress_delta", 0))))
+    return action
+
+
+async def execute_agent_turn(person_id: int) -> None:
+    people = await asyncio.to_thread(lambda: load_people(connect_db()))
+    p = next((x for x in people if x["id"] == person_id), None)
+    if not p:
+        return
+    try:
+        decision = await call_resident_brain(p, people)
+    except Exception as exc:
+        world["last_ai_error"] = str(exc)[:240]
+        return
+    action = decision["action"]
+    p["goal"] = str(decision.get("goal") or "Thinking about what to do next")[:100]
+    p["mood"] = str(decision.get("emotion") or "steady")[:30]
+    p["happiness"] = max(0, min(100, p["happiness"] + decision["happiness_delta"]))
+    p["stress"] = max(0, min(100, p["stress"] + decision["stress_delta"]))
+    target_id = decision.get("target_resident_id")
+    target = next((q for q in people if q["id"] == target_id), None) if isinstance(target_id, int) else None
+    if action in {"socialize", "help", "argue", "reconcile"} and target and target["id"] != p["id"]:
+        relation = p.setdefault("relationships", {}).setdefault(str(target["id"]), {"label": "acquaintance", "trust": 50, "history": []})
+        change = decision.get("relationship_change", "none")
+        if change in {"meet", "friendly", "tense", "mend"}:
+            labels = {"meet": "new acquaintance", "friendly": "friend", "tense": "strained", "mend": "repaired"}
+            relation["label"] = labels[change]
+            relation["trust"] = max(0, min(100, int(relation.get("trust", 50)) + (5 if change in {"meet", "friendly", "mend"} else -8)))
+            relation.setdefault("history", []).append({"day": world["day"], "event": change})
+            relation["history"] = relation["history"][-12:]
+            target.setdefault("relationships", {}).setdefault(str(p["id"]), {"label": "acquaintance", "trust": 50, "history": []})["label"] = labels[change]
+        if action in {"socialize", "help", "reconcile"}:
+            p["state"] = "social"
+            p["position"] = target.get("position", p["position"])
+        elif action == "argue":
+            p["stress"] = min(100, p["stress"] + 2)
+    if action == "rest":
+        p["energy"] = min(100, p["energy"] + 7)
+    elif action == "work":
+        p["money"] += 5
+        p["energy"] = max(0, p["energy"] - 2)
+    elif action == "shop":
+        if p["money"] >= 30:
+            p["money"] -= 30
+            p["happiness"] = min(100, p["happiness"] + 1)
+    if action == "go_home":
+        p["state"] = "home"
+        p["position"] = p["home"]
+    memory = str(decision.get("memory") or decision.get("dialogue") or "")[:180]
+    add_memory(p, memory)
+    dialogue = str(decision.get("dialogue") or "").strip()[:160]
+    kind = "AI THOUGHT"
+    msg = f"{p['name']} decided to {action.replace('_', ' ')}. {p['goal']}"
+    if target:
+        msg = f"{p['name']} · {action.replace('_', ' ')} · {target['name']}. {p['goal']}"
+    async with db_lock:
+        with connect_db() as conn:
+            save_person(conn, p)
+            if target:
+                save_person(conn, target)
+            add_event_db(conn, kind, msg)
+            world["ai_decisions"] += 1
+            world["last_ai_error"] = None
+            store_meta(conn)
+            conn.commit()
+
+
+def advance_world() -> list[int]:
+    """Advance needs/routines and return the next residents due for an AI decision."""
+    world["minute"] += 5 * world["speed"]
+    while world["minute"] >= 1440:
+        world["minute"] -= 1440
+        world["day"] += 1
+    with connect_db() as conn:
+        people = load_people(conn)
+        for p in people:
+            routine(p)
+            if p["state"] == "sleep":
+                p["energy"] = min(100, p["energy"] + 2.0 * world["speed"])
+                p["stress"] = max(0, p["stress"] - .5 * world["speed"])
+            elif p["state"] == "work":
+                p["energy"] = max(0, p["energy"] - .35 * world["speed"])
+                p["stress"] = min(100, p["stress"] + .12 * world["speed"])
+                p["money"] += 1 * world["speed"]
+            elif p["state"] == "social":
+                p["energy"] = max(0, p["energy"] - .08 * world["speed"])
+                p["stress"] = max(0, p["stress"] - .15 * world["speed"])
+            else:
+                p["energy"] = min(100, p["energy"] + .25 * world["speed"])
+                p["stress"] = max(0, p["stress"] - .08 * world["speed"])
+            p["happiness"] = max(0, min(100, p["happiness"] + (0.04 if p["state"] == "social" else 0)))
+            save_person(conn, p)
+        start = world["ai_cursor"] % len(people)
+        selected = [people[(start + i) % len(people)]["id"] for i in range(min(AI_DECISIONS_PER_TICK, len(people)))]
+        world["ai_cursor"] = (start + len(selected)) % len(people)
+        store_meta(conn)
+        conn.commit()
+    return selected
+
+
+async def simulation_loop() -> None:
+    while True:
+        await asyncio.sleep(TICK_SECONDS)
+        if not world["running"]:
+            continue
+        async with world_lock:
+            selected = await asyncio.to_thread(advance_world)
+        if ai_is_enabled():
+            semaphore = asyncio.Semaphore(AI_CONCURRENCY)
+            async def limited(pid: int) -> None:
+                async with semaphore:
+                    await execute_agent_turn(pid)
+            await asyncio.gather(*(limited(pid) for pid in selected), return_exceptions=True)
+        async with db_lock:
+            with connect_db() as conn:
+                store_meta(conn)
+                conn.commit()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global worker_task
+    await asyncio.to_thread(db_init)
+    worker_task = asyncio.create_task(simulation_loop())
+    yield
+    if worker_task:
+        worker_task.cancel()
+        try:
+            await worker_task
+        except asyncio.CancelledError:
+            pass
+
+
+app = FastAPI(title="ORBIT Living City API", version="0.2.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware, allow_origins=["*"], allow_credentials=False,
+    allow_methods=["GET", "POST"], allow_headers=["*"],
+)
+
+
+class ControlRequest(BaseModel):
+    running: bool | None = None
+    speed: int | None = Field(default=None, ge=1, le=8)
+
+
+class InteractRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=500)
+
+
+@app.get("/api/health")
+async def health():
+    return {"status": "ok", "ai_enabled": ai_is_enabled(), "model": MODEL if ai_is_enabled() else None, "version": "0.2.0"}
+
+
+@app.get("/api/state")
+async def get_state():
+    with connect_db() as conn:
+        people = load_people(conn)
+    count = len(people)
+    working = sum(p["state"] == "work" for p in people)
+    open_cases = sum(bool(p.get("case_open")) for p in people)
+    average = lambda key: round(sum(float(p.get(key, 0)) for p in people) / max(1, count))
+    memory_count = sum(bool(p.get("memories")) for p in people)
+    return {
+        "day": world["day"], "clock": clock_text(), "running": world["running"], "speed": world["speed"],
+        "ai": {"enabled": ai_is_enabled(), "model": MODEL if ai_is_enabled() else None,
+               "decisions_per_tick": AI_DECISIONS_PER_TICK, "last_error": world.get("last_ai_error")},
+        "metrics": {"population": count, "happiness": average("happiness"), "working": working,
+                    "open_cases": open_cases, "trust": average("trust"), "ai_decisions": world["ai_decisions"],
+                    "residents_with_memories": memory_count},
+        "residents": [public_person(p) for p in people],
+        "events": get_events(18),
+    }
+
+
+@app.get("/api/residents/{person_id}")
+async def resident_detail(person_id: int):
+    person = get_person(person_id)
+    if not person:
+        raise HTTPException(404, "Resident not found")
+    return person
+
+
+@app.post("/api/control")
+async def simulation_control(payload: ControlRequest):
+    if payload.running is not None:
+        world["running"] = payload.running
+    if payload.speed is not None:
+        world["speed"] = payload.speed
+    with connect_db() as conn:
+        store_meta(conn)
+        conn.commit()
+    return {"running": world["running"], "speed": world["speed"]}
+
+
+@app.post("/api/residents/{person_id}/interact")
+async def interact(person_id: int, payload: InteractRequest):
+    if not ai_is_enabled():
+        raise HTTPException(503, "AI is not connected. Add OPENAI_API_KEY to the server environment, then restart ORBIT.")
+    p = get_person(person_id)
+    if not p:
+        raise HTTPException(404, "Resident not found")
+    try:
+        response = await client.responses.create(
+            model=MODEL,
+            instructions=(
+                "Roleplay as this specific simulated resident, not as an assistant. Speak naturally in first person. "
+                "Only know facts in the supplied profile and memories. Do not claim to be an AI. Keep the response under 90 words. "
+                "Return plain text, not JSON."
+            ),
+            input=json.dumps({
+                "resident": {k: p.get(k) for k in ("name", "age", "job", "district", "personality", "state", "goal", "happiness", "stress", "trust")},
+                "personal_memories": p.get("memories", [])[-10:],
+                "message_from_observer": payload.message,
+            }, ensure_ascii=False),
+            max_output_tokens=160,
+        )
+        reply = response.output_text.strip()
+    except Exception as exc:
+        raise HTTPException(502, f"Model request failed: {str(exc)[:220]}") from exc
+    add_memory(p, f"Observer said: {payload.message[:100]} — I replied: {reply[:100]}")
+    with connect_db() as conn:
+        save_person(conn, p)
+        add_event_db(conn, "CONVERSATION", f"{p['name']} spoke with the city observer.")
+        conn.commit()
+    return {"resident_id": person_id, "reply": reply}
+
+
+@app.post("/api/agents/{person_id}/think")
+async def think_now(person_id: int):
+    if not ai_is_enabled():
+        raise HTTPException(503, "AI is not connected. Add OPENAI_API_KEY to the server environment.")
+    p = get_person(person_id)
+    if not p:
+        raise HTTPException(404, "Resident not found")
+    await execute_agent_turn(person_id)
+    return {"resident": public_person(get_person(person_id) or p), "ai_decisions": world["ai_decisions"]}
+
+
+@app.get("/")
+async def index():
+    return FileResponse(STATIC / "index.html")
+
+
+app.mount("/", StaticFiles(directory=STATIC, html=True), name="frontend")
