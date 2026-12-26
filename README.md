@@ -27,11 +27,12 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-Copy `.env.example` to `.env` and add your API key to that file. The backend loads `.env` automatically. On Windows PowerShell:
+Copy `.env.example` to `.env`, add your API key, then load the environment variables before starting the server. On Windows PowerShell:
 
 ```powershell
 Copy-Item .env.example .env
-# Edit .env and put your key after OPENAI_API_KEY=
+$env:OPENAI_API_KEY="your-key-here"
+$env:ORBIT_MODEL="gpt-6-luna"
 uvicorn backend.main:app --reload
 ```
 

@@ -23,11 +23,6 @@ except ImportError:  # The server can still boot in disconnected/demo mode.
     AsyncOpenAI = None  # type: ignore[assignment,misc]
 
 ROOT = Path(__file__).resolve().parent.parent
-try:
-    from dotenv import load_dotenv
-    load_dotenv(ROOT / ".env")
-except ImportError:
-    pass
 STATIC = ROOT / "frontend"
 DB_PATH = Path(os.getenv("ORBIT_DB_PATH", str(ROOT / "data" / "orbit.sqlite3")))
 MODEL = os.getenv("ORBIT_MODEL", "gpt-6-luna")
@@ -137,10 +132,10 @@ def get_person(person_id: int) -> dict[str, Any] | None:
     return json.loads(row["data"]) if row else None
 
 
-def public_person(p: dict[str, Any], partner_names: dict[int, str] | None = None) -> dict[str, Any]:
-    partner_name = (partner_names or {}).get(int(p["partner_id"])) if p.get("partner_id") else None
+def public_person(p: dict[str, Any]) -> dict[str, Any]:
+    partner = get_person(int(p["partner_id"])) if p.get("partner_id") else None
     clean = dict(p)
-    clean["partner_name"] = partner_name or "Not partnered"
+    clean["partner_name"] = partner["name"] if partner else "Not partnered"
     clean["memory_count"] = len(p.get("memories", []))
     clean.pop("memories", None)
     clean.pop("personality", None)
@@ -252,10 +247,7 @@ async def call_resident_brain(p: dict[str, Any], people: list[dict[str, Any]]) -
 
 
 async def execute_agent_turn(person_id: int) -> None:
-    def read_snapshot() -> list[dict[str, Any]]:
-        with connect_db() as conn:
-            return load_people(conn)
-    people = await asyncio.to_thread(read_snapshot)
+    people = await asyncio.to_thread(lambda: load_people(connect_db()))
     p = next((x for x in people if x["id"] == person_id), None)
     if not p:
         return
@@ -287,42 +279,22 @@ async def execute_agent_turn(person_id: int) -> None:
         elif action == "argue":
             p["stress"] = min(100, p["stress"] + 2)
     if action == "rest":
-        p["state"] = "home"
-        p["goal"] = p["goal"] or "Taking a break at home"
-        p["position"] = p["home"]
         p["energy"] = min(100, p["energy"] + 7)
     elif action == "work":
-        b = BUILDINGS[3] if p["job"] == "Student" else BUILDINGS[1 + (p["id"] % 2)]
-        p["state"] = "work"
-        p["position"] = [b["x"] + b["w"] // 2, b["y"] + b["h"] // 2]
         p["money"] += 5
         p["energy"] = max(0, p["energy"] - 2)
-    elif action == "socialize":
-        p["state"] = "social"
-        if not target:
-            p["position"] = [500, 350]
     elif action == "shop":
         if p["money"] >= 30:
             p["money"] -= 30
             p["happiness"] = min(100, p["happiness"] + 1)
-            p["state"] = "social"
-            p["position"] = [515, 130]
-    elif action in {"help", "reconcile"}:
-        p["state"] = "social"
-    elif action == "go_home":
+    if action == "go_home":
         p["state"] = "home"
         p["position"] = p["home"]
-    elif action == "report":
-        add_memory(p, "I decided to report a concern to the authorities.")
-    elif action == "investigate":
-        add_memory(p, "I spent time looking into a concern in the neighbourhood.")
     memory = str(decision.get("memory") or decision.get("dialogue") or "")[:180]
     add_memory(p, memory)
     dialogue = str(decision.get("dialogue") or "").strip()[:160]
     kind = "AI THOUGHT"
     msg = f"{p['name']} decided to {action.replace('_', ' ')}. {p['goal']}"
-    if dialogue:
-        msg += f' “{dialogue}”'
     if target:
         msg = f"{p['name']} · {action.replace('_', ' ')} · {target['name']}. {p['goal']}"
     async with db_lock:
@@ -339,20 +311,14 @@ async def execute_agent_turn(person_id: int) -> None:
 
 def advance_world() -> list[int]:
     """Advance needs/routines and return the next residents due for an AI decision."""
-    old_day = world["day"]
-    old_hour = world["minute"] // 60
     world["minute"] += 5 * world["speed"]
     while world["minute"] >= 1440:
         world["minute"] -= 1440
         world["day"] += 1
-    new_hour = world["minute"] // 60
-    hour_changed = old_day != world["day"] or old_hour != new_hour
     with connect_db() as conn:
         people = load_people(conn)
         for p in people:
-            # Preserve an agent's chosen behaviour between hourly routine boundaries.
-            if hour_changed or not p.get("state"):
-                routine(p)
+            routine(p)
             if p["state"] == "sleep":
                 p["energy"] = min(100, p["energy"] + 2.0 * world["speed"])
                 p["stress"] = max(0, p["stress"] - .5 * world["speed"])
@@ -434,7 +400,6 @@ async def health():
 async def get_state():
     with connect_db() as conn:
         people = load_people(conn)
-    partner_names = {p["id"]: p["name"] for p in people}
     count = len(people)
     working = sum(p["state"] == "work" for p in people)
     open_cases = sum(bool(p.get("case_open")) for p in people)
@@ -447,7 +412,7 @@ async def get_state():
         "metrics": {"population": count, "happiness": average("happiness"), "working": working,
                     "open_cases": open_cases, "trust": average("trust"), "ai_decisions": world["ai_decisions"],
                     "residents_with_memories": memory_count},
-        "residents": [public_person(p, partner_names) for p in people],
+        "residents": [public_person(p) for p in people],
         "events": get_events(18),
     }
 
