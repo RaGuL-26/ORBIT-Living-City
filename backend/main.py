@@ -62,7 +62,8 @@ model_request_semaphore = asyncio.Semaphore(AI_CONCURRENCY)
 background_tasks: set[asyncio.Task] = set()
 pending_agent_turns: set[int] = set()
 social_conversation_running = False
-world: dict[str, Any] = {"day": 1, "minute": 420, "running": True, "speed": 1, "tick_count": 0, "ai_cursor": 0, "ai_decisions": 0, "life_year": 1, "last_ai_error": None, "model_available": False, "provider_checked_at": 0.0}
+preflight_lock = asyncio.Lock()
+world: dict[str, Any] = {"day": 1, "minute": 420, "running": True, "speed": 1, "tick_count": 0, "ai_cursor": 0, "ai_decisions": 0, "life_year": 1, "last_ai_error": None, "model_available": False, "model_inference_ready": False, "provider_checked_at": 0.0, "preflight_checked_at": 0.0, "preflight_error": None}
 worker_task: asyncio.Task | None = None
 rng = random.Random(20261226)
 
@@ -581,7 +582,8 @@ def recall_relevant_memories(person: dict[str,Any], limit: int = 8) -> list[dict
 
 
 def ai_is_enabled() -> bool:
-    return bool(world.get("model_available"))
+    """AI work is enabled only after Ollama completes a real inference probe."""
+    return bool(world.get("model_inference_ready"))
 
 
 async def refresh_ollama_status() -> bool:
@@ -597,7 +599,10 @@ async def refresh_ollama_status() -> bool:
         available = OLLAMA_MODEL in installed
         world["model_available"] = available
         world["provider_checked_at"] = time.time()
-        if available:
+        if not available:
+            world["model_inference_ready"] = False
+            world["preflight_error"] = world.get("last_ai_error")
+        elif available:
             world["last_ai_error"] = None
         elif installed:
             world["last_ai_error"] = f"Model {OLLAMA_MODEL} is not installed. Run: ollama pull {OLLAMA_MODEL}"
@@ -610,11 +615,52 @@ async def refresh_ollama_status() -> bool:
         return available
     except Exception:
         world["model_available"] = False
+        world["model_inference_ready"] = False
         world["provider_checked_at"] = time.time()
-        world["last_ai_error"] = "Ollama is not reachable. Open the Ollama app or run 'ollama serve'."
+        world["preflight_error"] = "Ollama is not reachable. Open the Ollama app or run 'ollama serve'."
+        world["last_ai_error"] = world["preflight_error"]
         if first_check or previous_available:
             add_agent_log("OLLAMA", "OFFLINE", world["last_ai_error"])
         return False
+
+
+async def run_ollama_preflight(reason: str = "startup") -> bool:
+    """Verify model discovery AND a real /api/chat response before any residents can think."""
+    async with preflight_lock:
+        world["model_inference_ready"] = False
+        world["preflight_checked_at"] = time.time()
+        world["preflight_error"] = None
+        if not await refresh_ollama_status():
+            message=world.get("last_ai_error") or "Configured Ollama model is unavailable."
+            world["model_inference_ready"]=False
+            world["preflight_error"]=message
+            add_agent_log("OLLAMA","PREFLIGHT_FAILED",f"Ollama preflight failed ({reason}): {message}")
+            return False
+        try:
+            reply=await generate_model_text(
+                "You are an ORBIT startup connectivity probe. Return exactly ORBIT_READY and nothing else.",
+                "Respond with exactly this token: ORBIT_READY",
+                max_output_tokens=12,
+                temperature=0.0,
+                request_kind="inference_preflight",
+            )
+            normalized=re.sub(r"[^A-Z_]","",reply.upper())
+            if "ORBIT_READY" not in normalized:
+                raise RuntimeError(f"Ollama returned a response, but it did not pass the ORBIT probe. Received: {reply[:100]}")
+        except Exception as exc:
+            message=f"Ollama inference preflight failed: {str(exc)[:300]}"
+            world["model_inference_ready"]=False
+            world["preflight_error"]=message
+            world["last_ai_error"]=message
+            world["preflight_checked_at"]=time.time()
+            add_agent_log("OLLAMA","PREFLIGHT_FAILED",message)
+            return False
+        world["model_inference_ready"]=True
+        world["preflight_error"]=None
+        world["last_ai_error"]=None
+        world["preflight_checked_at"]=time.time()
+        add_agent_log("OLLAMA","READY",f"{OLLAMA_MODEL} passed a real /api/chat inference test ({reason}). Resident AI is enabled.")
+        return True
 
 
 async def generate_model_text(
@@ -1523,7 +1569,9 @@ async def simulation_loop() -> None:
     while True:
         await asyncio.sleep(TICK_SECONDS)
         if not world["running"]:continue
-        if time.time()-world.get("provider_checked_at",0.0)>30:
+        if not ai_is_enabled() and time.time()-world.get("preflight_checked_at",0.0)>30:
+            await run_ollama_preflight("automatic retry")
+        elif time.time()-world.get("provider_checked_at",0.0)>30:
             await refresh_ollama_status()
         async with world_lock:
             selected=await asyncio.to_thread(advance_world)
@@ -1553,8 +1601,8 @@ async def simulation_loop() -> None:
 async def lifespan(app: FastAPI):
     global worker_task
     await asyncio.to_thread(db_init)
-    await refresh_ollama_status()
-    add_agent_log("SYSTEM", "ONLINE", "ORBIT simulation server started.")
+    preflight_ok=await run_ollama_preflight("startup")
+    add_agent_log("SYSTEM", "ONLINE", "ORBIT simulation server started." + (" Local AI passed preflight." if preflight_ok else " Local AI is locked until the inference preflight succeeds."))
     worker_task = asyncio.create_task(simulation_loop())
     yield
     add_agent_log("SYSTEM", "OFFLINE", "ORBIT simulation server stopped.")
@@ -1591,7 +1639,11 @@ async def health():
     return {
         "status": "ok",
         "provider": "ollama-local",
-        "ai_enabled": available,
+        "ai_enabled": ai_is_enabled(),
+        "ollama_connected": available,
+        "inference_ready": ai_is_enabled(),
+        "preflight_error": world.get("preflight_error"),
+        "last_preflight_at": world.get("preflight_checked_at"),
         "model": OLLAMA_MODEL,
         "ollama_url": OLLAMA_BASE_URL,
         "detail": world.get("last_ai_error"),
@@ -1601,23 +1653,12 @@ async def health():
 
 @app.post("/api/ollama-test")
 async def ollama_test():
-    if not await refresh_ollama_status():
-        raise HTTPException(503,world.get("last_ai_error") or "Ollama model is unavailable.")
     started=time.perf_counter()
-    try:
-        reply=await generate_model_text(
-            "You are checking a local inference connection. Reply with exactly ORBIT_OK and nothing else.",
-            "Reply with exactly ORBIT_OK.",
-            max_output_tokens=12,
-            temperature=0.0,
-            request_kind="manual_probe",
-        )
-    except Exception as exc:
-        add_agent_log("MODEL","ERROR",f"Manual Ollama test failed: {str(exc)[:300]}")
-        raise HTTPException(502,f"Local Ollama request failed: {str(exc)[:300]}") from exc
+    success=await run_ollama_preflight("manual test")
     elapsed=int((time.perf_counter()-started)*1000)
-    add_agent_log("OLLAMA","ONLINE",f"Manual inference test received a response in {elapsed} ms.")
-    return {"ok":True,"model":OLLAMA_MODEL,"elapsed_ms":elapsed,"reply":reply}
+    if not success:
+        raise HTTPException(502,world.get("preflight_error") or "Ollama failed the inference preflight.")
+    return {"ok":True,"model":OLLAMA_MODEL,"elapsed_ms":elapsed,"reply":"ORBIT_READY","ai_enabled":True}
 
 
 @app.get("/api/state")
@@ -1719,8 +1760,8 @@ async def get_agent_logs(limit: int = 150, category: str | None = None):
             "failed":request_counts.get("failed",0),
         },
         "request_pipeline":request_rows,
-        "model":OLLAMA_MODEL,"enabled":ai_is_enabled(),"detail":world.get("last_ai_error"),
-        "last_model_error":dict(latest_error) if latest_error else None,
+        "model":OLLAMA_MODEL,"enabled":ai_is_enabled(),"connected":bool(world.get("model_available")),
+        "preflight_error":world.get("preflight_error"),"last_model_error":dict(latest_error) if latest_error else None,
         "ai_decisions":world["ai_decisions"],"tick_count":world["tick_count"],
         "conversation_count":int(conversation_count),
     }
@@ -1769,6 +1810,11 @@ async def case_detail(case_id: int):
                   "judge":person_card(case["judge_id"]),"witnesses":[person_card(value) for value in witness_ids]},
         "timeline":timeline,
     }
+
+
+@app.get("/cases/{case_id}")
+async def case_report_page(case_id: int):
+    return FileResponse(STATIC / "case.html")
 
 
 @app.get("/api/conversations")
