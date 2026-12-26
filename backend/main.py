@@ -35,6 +35,7 @@ AI_INTERVAL_TICKS = max(1, int(os.getenv("ORBIT_AI_INTERVAL_TICKS", "7")))
 AI_DECISIONS_PER_TICK = max(1, min(10, int(os.getenv("ORBIT_DECISIONS_PER_TICK", "2"))))
 AI_CONCURRENCY = max(1, min(5, int(os.getenv("ORBIT_AI_CONCURRENCY", "2"))))
 WORLD_YEAR_DAYS = max(10, int(os.getenv("ORBIT_WORLD_YEAR_DAYS", "30")))
+MAX_PENDING_AGENT_TURNS = max(2, min(24, int(os.getenv("ORBIT_MAX_PENDING_AGENT_TURNS", "8"))))
 SOCIAL_INTERVAL_TICKS = max(6, int(os.getenv("ORBIT_SOCIAL_INTERVAL_TICKS", "12")))
 SOCIAL_COOLDOWN_TICKS = max(12, int(os.getenv("ORBIT_SOCIAL_COOLDOWN_TICKS", "75")))
 
@@ -56,6 +57,10 @@ BUILDINGS = [
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 db_lock = asyncio.Lock()
 world_lock = asyncio.Lock()
+model_request_semaphore = asyncio.Semaphore(AI_CONCURRENCY)
+background_tasks: set[asyncio.Task] = set()
+pending_agent_turns: set[int] = set()
+social_conversation_running = False
 world: dict[str, Any] = {"day": 1, "minute": 420, "running": True, "speed": 1, "tick_count": 0, "ai_cursor": 0, "ai_decisions": 0, "life_year": 1, "last_ai_error": None, "model_available": False, "provider_checked_at": 0.0}
 worker_task: asyncio.Task | None = None
 rng = random.Random(20261226)
@@ -118,6 +123,7 @@ def db_init() -> None:
         migrate_home_layout(conn)
         migrate_autonomous_social_life(conn)
         migrate_life_society(conn)
+        migrate_resident_minds(conn)
         if conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0:
             add_event_db(conn, "CITY", "Welcome to Orbit. 250 residents have a home, a job and a life to build.")
 
@@ -252,6 +258,39 @@ def workplace_for(p: dict[str, Any]) -> dict[str, Any]:
     if job in {"Shop owner","Barista","Chef"}:return BUILDINGS[1]
     if job=="Retired":return BUILDINGS[5]
     return BUILDINGS[1+(int(p["id"])%2)]
+
+
+def default_life_goal(person: dict[str,Any]) -> str:
+    ambition=(person.get("personality") or {}).get("ambition","community-minded")
+    job=person.get("job","resident")
+    if person.get("underworld_role"):
+        return "Find financial security and decide what kind of person I want to become."
+    if job=="Police officer":return "Keep my neighbourhood safe and earn the community's trust."
+    if job=="Lawyer":return "Build a respected legal career while defending people fairly."
+    if job=="Judge":return "Become a fair judge whose decisions earn public confidence."
+    if ambition=="family-first":return "Build a safe, close family life and be there for the people I love."
+    if ambition=="career-focused":return f"Grow into a respected {job.lower()} and become financially secure."
+    if ambition=="creative":return "Create something meaningful and find people who understand my work."
+    return "Build a meaningful life and make my neighbourhood a better place."
+
+
+def migrate_resident_minds(conn: sqlite3.Connection) -> None:
+    marker=conn.execute("SELECT value FROM world_meta WHERE key='resident_minds_v2'").fetchone()
+    if marker and marker[0]=="true":return
+    for person in load_people(conn):
+        person.setdefault("life_goal",default_life_goal(person))
+        person.setdefault("plan_step","Make steady progress toward my long-term goal.")
+        person.setdefault("plan_progress",0)
+        person.setdefault("decision_count",0)
+        person.setdefault("decision_history",[])
+        person.setdefault("last_decision",None)
+        person.setdefault("reputation",50)
+        person.setdefault("skills",{})
+        person.setdefault("current_concerns",[])
+        person.setdefault("crime_intent",False)
+        save_person(conn,person)
+    conn.execute("INSERT INTO world_meta(key,value) VALUES('resident_minds_v2','true') ON CONFLICT(key) DO UPDATE SET value='true'")
+    conn.commit()
 
 
 def seed_residents(conn: sqlite3.Connection) -> None:
@@ -412,12 +451,34 @@ def advance_resident_movement(p: dict[str, Any]) -> None:
         p["destination"] = [p["home"][0] + rng.randint(-18, 18), p["home"][1] + rng.randint(-15, 15)]
 
 
-def add_memory(p: dict[str, Any], memory: str) -> None:
-    if not memory:
+def add_memory(p: dict[str, Any], memory: str, importance: int = 2) -> None:
+    if not memory or not memory.strip():
         return
-    memories = p.setdefault("memories", [])
-    memories.append({"day": world["day"], "time": clock_text(), "text": memory[:240]})
-    p["memories"] = memories[-24:]
+    text=memory.strip()[:240]
+    if any(word in text.lower() for word in ("married","pregnant","born","child","arrest","convicted","fired","promoted","betrayed","apolog","promise","died","debt","robbed")):
+        importance=max(importance,4)
+    memories=p.setdefault("memories",[])
+    if memories and memories[-1].get("text","").casefold()==text.casefold() and world["day"]-int(memories[-1].get("day",0))<2:
+        return
+    memories.append({"day":world["day"],"time":clock_text(),"text":text,"importance":max(1,min(5,int(importance)))})
+    p["memories"]=memories[-24:]
+
+
+def recall_relevant_memories(person: dict[str,Any], limit: int = 8) -> list[dict[str,Any]]:
+    memories=person.get("memories",[])
+    goal_words=set(re.findall(r"[a-z]{4,}",(person.get("life_goal","")+" "+person.get("plan_step","")+" "+person.get("goal","")).lower()))
+    important=("family","partner","friend","child","marriage","job","work","money","debt","promise","argument","trust","fear","dream","move","crime","police","court","school","health","home")
+    scored=[]
+    for index,memory in enumerate(memories):
+        text=str(memory.get("text",""))
+        words=set(re.findall(r"[a-z]{4,}",text.lower()))
+        overlap=len(goal_words & words)
+        special=sum(1 for word in important if word in text.lower())
+        recency=(index+1)/max(1,len(memories))
+        score=float(memory.get("importance",2))*2.2+overlap*1.7+special*.7+recency
+        scored.append((score,index,memory))
+    chosen=sorted(scored,key=lambda row:(row[0],row[1]),reverse=True)[:max(1,limit)]
+    return [dict(row[2]) for row in sorted(chosen,key=lambda row:row[1]) ]
 
 
 def ai_is_enabled() -> bool:
@@ -480,10 +541,11 @@ async def generate_model_text(
     if json_mode:
         payload["format"] = "json"
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=5.0)) as session:
-            response = await session.post(f"{OLLAMA_BASE_URL}/api/chat", json=payload)
-            response.raise_for_status()
-            data = response.json()
+        async with model_request_semaphore:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=5.0)) as session:
+                response = await session.post(f"{OLLAMA_BASE_URL}/api/chat", json=payload)
+                response.raise_for_status()
+                data = response.json()
     except httpx.ConnectError as exc:
         raise RuntimeError("Cannot connect to Ollama. Start the Ollama app and make sure it is running.") from exc
     except httpx.HTTPStatusError as exc:
@@ -531,63 +593,100 @@ def parse_json_object(output: str) -> dict[str, Any]:
 
 
 def normalize_decision(output: str) -> dict[str, Any]:
-    action = parse_json_object(output)
-    if isinstance(action.get("decision"), dict):
-        action = action["decision"]
-    allowed = {"work", "rest", "socialize", "go_home", "shop", "help", "investigate", "avoid", "argue", "reconcile", "report", "wait"}
-    if action.get("action") not in allowed:
-        action["action"] = "wait"
-    for key in ("goal", "emotion", "dialogue", "memory"):
-        value = action.get(key)
-        action[key] = value.strip() if isinstance(value, str) else ""
-    action["goal"] = action["goal"][:100] or "Thinking about what to do next"
-    action["emotion"] = action["emotion"][:30] or "steady"
-    action["dialogue"] = action["dialogue"][:160]
-    action["memory"] = action["memory"][:180]
-    target = action.get("target_resident_id")
-    if isinstance(target, bool) or not isinstance(target, int):
-        action["target_resident_id"] = None
-    if action.get("relationship_change") not in {"meet", "friendly", "tense", "mend", "none"}:
-        action["relationship_change"] = "none"
-    for key in ("happiness_delta", "stress_delta"):
-        value = action.get(key, 0)
-        try:
-            value = int(value) if not isinstance(value, bool) else 0
-        except (ValueError, TypeError, OverflowError):
-            value = 0
-        action[key] = max(-4, min(4, value))
+    action=parse_json_object(output)
+    if isinstance(action.get("decision"),dict):action=action["decision"]
+    allowed={"work","rest","socialize","go_home","shop","help","investigate","avoid","argue","reconcile",
+             "report","date","propose","care_for_child","study","steal","defend_case","review_case","wait"}
+    if action.get("action") not in allowed:action["action"]="wait"
+    text_limits={"goal":100,"life_goal":140,"plan_step":120,"reason":140,"emotion":30,"dialogue":160,"memory":180}
+    for key,limit in text_limits.items():
+        value=action.get(key)
+        action[key]=value.strip()[:limit] if isinstance(value,str) else ""
+    action["goal"]=action["goal"] or "Deciding what matters most right now."
+    action["life_goal"]=action["life_goal"] or ""
+    action["plan_step"]=action["plan_step"] or action["goal"]
+    action["emotion"]=action["emotion"] or "steady"
+    action["reason"]=action["reason"] or "I chose what seemed most important right now."
+    target=action.get("target_resident_id")
+    if isinstance(target,bool) or not isinstance(target,int):action["target_resident_id"]=None
+    if action.get("relationship_change") not in {"meet","friendly","tense","mend","none"}:action["relationship_change"]="none"
+    for key,low,high in (("happiness_delta",-4,4),("stress_delta",-4,4),("plan_progress_delta",0,8)):
+        try:value=int(action.get(key,0)) if not isinstance(action.get(key),bool) else 0
+        except (TypeError,ValueError,OverflowError):value=0
+        action[key]=max(low,min(high,value))
     return action
 
-
-def decision_schema_prompt(p: dict[str, Any], nearby: list[dict[str, Any]]) -> str:
-    memories = p.get("memories", [])[-8:]
-    relationships = p.get("relationships", {})
-    rel_lines = []
-    for rid, rel in list(relationships.items())[-8:]:
-        rel_lines.append(f"Citizen {rid}: {rel.get('label','acquaintance')}, trust {rel.get('trust',50)}")
-    return f"""You are the private decision-making mind of one resident in a persistent life simulation.
-You are NOT the narrator or city controller. Think from this resident's own limited knowledge, priorities and feelings.
-Never invent knowledge about events they did not witness or people they have not met.
-Return one JSON object with exactly these keys:
-action (one of work, rest, socialize, go_home, shop, help, investigate, avoid, argue, reconcile, report, wait),
-goal (short first-person intention, max 100 chars),
-emotion (one or two words),
-dialogue (optional sentence this person might say, max 160 chars),
-target_resident_id (integer or null),
-relationship_change (one of meet, friendly, tense, mend, none),
-memory (one concise first-person memory to keep, max 180 chars),
-happiness_delta (integer from -4 to 4),
-stress_delta (integer from -4 to 4).
-Resident profile:
-{json.dumps({k:p.get(k) for k in ['id','name','age','job','district','personality','happiness','energy','stress','trust','money','state','goal','partner_id','friend_ids']}, ensure_ascii=False)}
-Current world time: day {world['day']}, {clock_text()}.
-Recent personal memories (these are this resident's own memories):
-{json.dumps(memories, ensure_ascii=False)}
-Known relationship notes:
-{json.dumps(rel_lines, ensure_ascii=False)}
-Nearby people they may interact with:
-{json.dumps(nearby, ensure_ascii=False)}
-Make a plausible, modest decision consistent with this person's life. Choices should have trade-offs and continuity. They cannot know another person's private thoughts."""
+def decision_schema_prompt(p: dict[str, Any], nearby: list[dict[str, Any]], people: list[dict[str,Any]] | None = None) -> str:
+    memories=recall_relevant_memories(p,8)
+    by_id={int(person["id"]):person for person in (people or [])}
+    relationship_notes=[]
+    for rid,rel in list((p.get("relationships") or {}).items())[-12:]:
+        other=by_id.get(int(rid)) if str(rid).isdigit() else None
+        relationship_notes.append({
+            "person":other.get("name") if other else f"Citizen {rid}",
+            "job":other.get("job") if other else None,
+            "relationship":rel.get("label","acquaintance"),
+            "trust":int(rel.get("trust",50)),
+            "recent_history":(rel.get("history") or [])[-3:]
+        })
+    family=[]
+    family_ids=set((p.get("children_ids") or [])+(p.get("parent_ids") or []))
+    if p.get("partner_id"):family_ids.add(int(p["partner_id"]))
+    for family_id in sorted(family_ids)[:8]:
+        member=by_id.get(int(family_id))
+        if member:family.append({"name":member["name"],"age":member.get("age"),"job":member.get("job"),"relation":"partner" if member["id"]==p.get("partner_id") else "family"})
+    context={
+        "life_goal":p.get("life_goal") or default_life_goal(p),
+        "current_plan":p.get("plan_step"),
+        "plan_progress":int(p.get("plan_progress",0)),
+        "previous_decision":p.get("last_decision"),
+        "recent_decisions":(p.get("decision_history") or [])[-4:],
+        "current_concerns":(p.get("current_concerns") or [])[-4:],
+        "recent_memories":memories,
+        "relationships":relationship_notes,
+        "family":family,
+        "skills":p.get("skills",{}),
+        "reputation":p.get("reputation",50),
+        "criminal_record":p.get("criminal_record",[])[-3:]
+    }
+    profile={key:p.get(key) for key in (
+        "id","name","age","job","district","personality","happiness","energy","stress",
+        "trust","money","state","goal","partner_id","friend_ids","life_stage",
+        "marriage_status","underworld_role","civic_role","children_ids"
+    )}
+    return f"""You control ONE resident in a persistent life simulation. You are that person's decision-making mind, not a narrator.
+Act like an individual with a history, a future and limited knowledge. Do not behave like a helpful assistant.
+Think about what this person actually wants, what happened to them, what they can afford, who they trust, their duties and what they can realistically do next.
+INTELLIGENCE RULES:
+- Preserve continuity. Do not forget their long-term goal or recent decisions without a believable reason.
+- Do not repeat the same action or conversation pattern every turn. Check their recent decisions and memories.
+- Choose actions that advance a real goal, solve a current problem or meet a need. Sometimes rest, hesitation or doing nothing is realistic, but do not choose wait by default.
+- Personality, age, job, energy, stress, money, relationships and family responsibilities must affect decisions.
+- Police officers focus on public safety and active investigations; lawyers on clients and evidence; judges on fair hearings; students on learning; parents on children; thieves may take risks but can also regret or leave crime.
+- Respect the resident's knowledge. Nearby people are not automatically friends. Do not know private thoughts or unseen events.
+- Be capable of disagreeing, changing plans, making mistakes and learning from consequences.
+- Do not invent actions that the simulation cannot perform. Use the allowed actions below.
+Return a JSON object with these fields:
+action: one of work, rest, socialize, go_home, shop, help, investigate, avoid, argue, reconcile, report, date, propose, care_for_child, study, steal, defend_case, review_case, wait.
+goal: immediate first-person intention, max 100 characters.
+life_goal: their enduring personal ambition; keep it unless a genuine life change justifies changing it, max 140 characters.
+plan_step: one concrete next step toward the life goal, max 120 characters.
+plan_progress_delta: integer 0-8; only award progress if this action genuinely advances the plan.
+reason: one brief sentence explaining the choice, max 140 characters. This is a concise decision summary, not hidden chain-of-thought.
+emotion: one or two words.
+dialogue: optional natural sentence this person might say, max 160 characters.
+target_resident_id: ID of a relevant known or nearby person, otherwise null.
+relationship_change: one of meet, friendly, tense, mend, none.
+memory: one specific first-person memory worth remembering, max 180 characters.
+happiness_delta and stress_delta: integers from -4 to 4.
+Resident:
+{json.dumps(profile,ensure_ascii=False)}
+Personal life context:
+{json.dumps(context,ensure_ascii=False)}
+Nearby people (their visible names, jobs and current activity):
+{json.dumps(nearby,ensure_ascii=False)}
+World time: day {world["day"]}, {clock_text()}, life year {world.get("life_year",1)}.
+Make a distinct, plausible decision. Return JSON only."""
 
 
 async def call_resident_brain(p: dict[str, Any], people: list[dict[str, Any]]) -> dict[str, Any]:
@@ -595,13 +694,13 @@ async def call_resident_brain(p: dict[str, Any], people: list[dict[str, Any]]) -
         raise RuntimeError("Local Ollama model is unavailable. Start Ollama and install the configured model.")
     x, y = p.get("position", [0, 0])
     nearby = [
-        {"id": q["id"], "name": q["name"], "state": q["state"], "known": str(q["id"]) in p.get("relationships", {})}
+        {"id": q["id"], "name": q["name"], "job": q.get("job"), "state": q["state"], "known": str(q["id"]) in p.get("relationships", {}), "relationship": (p.get("relationships",{}).get(str(q["id"]),{}) or {}).get("label","stranger"), "trust": (p.get("relationships",{}).get(str(q["id"]),{}) or {}).get("trust",0)}
         for q in people if q["id"] != p["id"] and q["state"] != "detained"
         and abs(q.get("position", [9999, 9999])[0] - x) + abs(q.get("position", [9999, 9999])[1] - y) < 120
     ][:8]
     output = await generate_model_text(
         "You are a grounded, continuity-aware simulated person. Return only valid JSON matching the requested fields.",
-        decision_schema_prompt(p, nearby),
+        decision_schema_prompt(p, nearby, people),
         json_mode=True,
         max_output_tokens=350,
     )
@@ -609,91 +708,154 @@ async def call_resident_brain(p: dict[str, Any], people: list[dict[str, Any]]) -
 
 
 async def execute_agent_turn(person_id: int) -> bool:
-    def read_snapshot() -> list[dict[str, Any]]:
-        with connect_db() as conn:
-            return load_people(conn)
-    people = await asyncio.to_thread(read_snapshot)
-    p = next((x for x in people if x["id"] == person_id), None)
-    if not p:
-        return False
-    add_agent_log("MODEL", "REQUEST", f"{p['name']} sent a decision request to {OLLAMA_MODEL}.", resident_id=p["id"], resident_name=p["name"])
+    with connect_db() as conn:
+        snapshot=load_people(conn)
+    original=next((person for person in snapshot if int(person["id"])==int(person_id)),None)
+    if not original:return False
+    add_agent_log("MODEL","REQUEST",f"{original['name']} is considering their next move.",resident_id=original["id"],resident_name=original["name"])
     try:
-        decision = await call_resident_brain(p, people)
+        decision=await call_resident_brain(original,snapshot)
     except Exception as exc:
-        world["last_ai_error"] = str(exc)[:240]
-        add_agent_log("MODEL", "ERROR", f"Request for {p['name']} failed: {str(exc)[:300]}", resident_id=p["id"], resident_name=p["name"])
+        world["last_ai_error"]=str(exc)[:240]
+        add_agent_log("MODEL","ERROR",f"Decision for {original['name']} failed: {str(exc)[:300]}",resident_id=original["id"],resident_name=original["name"])
         return False
-    action = decision["action"]
-    p["goal"] = str(decision.get("goal") or "Thinking about what to do next")[:100]
-    p["mood"] = str(decision.get("emotion") or "steady")[:30]
-    p["happiness"] = max(0, min(100, p["happiness"] + decision["happiness_delta"]))
-    p["stress"] = max(0, min(100, p["stress"] + decision["stress_delta"]))
-    target_id = decision.get("target_resident_id")
-    target = next((q for q in people if q["id"] == target_id), None) if isinstance(target_id, int) else None
-    if action in {"socialize", "help", "argue", "reconcile"} and target and target["id"] != p["id"]:
-        relation = p.setdefault("relationships", {}).setdefault(str(target["id"]), {"label": "acquaintance", "trust": 50, "history": []})
-        change = decision.get("relationship_change", "none")
-        if change in {"meet", "friendly", "tense", "mend"}:
-            labels = {"meet": "new acquaintance", "friendly": "friend", "tense": "strained", "mend": "repaired"}
-            relation["label"] = labels[change]
-            relation["trust"] = max(0, min(100, int(relation.get("trust", 50)) + (5 if change in {"meet", "friendly", "mend"} else -8)))
-            relation.setdefault("history", []).append({"day": world["day"], "event": change})
-            relation["history"] = relation["history"][-12:]
-            target.setdefault("relationships", {}).setdefault(str(p["id"]), {"label": "acquaintance", "trust": 50, "history": []})["label"] = labels[change]
-        if action in {"socialize", "help", "reconcile"}:
-            set_destination(p, "social", p["goal"], target.get("position", p["position"]))
-        elif action == "argue":
-            p["stress"] = min(100, p["stress"] + 2)
-    if action == "rest":
-        set_destination(p, "home", p["goal"] or "Taking a break at home", p["home"])
-        p["energy"] = min(100, p["energy"] + 7)
-    elif action == "work":
-        b = BUILDINGS[3] if p["job"] == "Student" else BUILDINGS[1 + (p["id"] % 2)]
-        set_destination(p, "work", p["goal"], [b["x"] + b["w"] // 2, b["y"] + b["h"] // 2])
-        p["money"] += 5
-        p["energy"] = max(0, p["energy"] - 2)
-    elif action == "socialize":
-        if not target:
-            set_destination(p, "social", p["goal"], [500, 350])
-    elif action == "shop":
-        if p["money"] >= 30:
-            p["money"] -= 30
-            p["happiness"] = min(100, p["happiness"] + 1)
-            set_destination(p, "social", p["goal"], [515, 130])
-    elif action in {"help", "reconcile"}:
-        if not target:
-            set_destination(p, "social", p["goal"], [500, 350])
-    elif action == "go_home":
-        set_destination(p, "home", p["goal"], p["home"])
-    elif action == "report":
-        add_memory(p, "I decided to report a concern to the authorities.")
-    elif action == "investigate":
-        add_memory(p, "I spent time looking into a concern in the neighbourhood.")
-    memory = str(decision.get("memory") or decision.get("dialogue") or "")[:180]
-    add_memory(p, memory)
-    dialogue = str(decision.get("dialogue") or "").strip()[:160]
-    kind = "AI THOUGHT"
-    msg = f"{p['name']} decided to {action.replace('_', ' ')}. {p['goal']}"
-    if dialogue:
-        msg += f' “{dialogue}”'
-    if target:
-        msg = f"{p['name']} · {action.replace('_', ' ')} · {target['name']}. {p['goal']}"
-    decision_log = f"{p['name']} chose to {action.replace('_', ' ')}"
-    if target and action in {"socialize", "help", "argue", "reconcile"}:
-        decision_log += f" with {target['name']}"
-    decision_log += f". {p['goal']}"
-    add_agent_log("DECISION", "SUCCESS", decision_log, resident_id=p["id"], resident_name=p["name"], detail=dialogue or None)
-    async with db_lock:
+
+    # Ollama may take seconds. Never write back the old movement/needs snapshot it saw.
+    # Wait only for the short state-application section, not for model inference.
+    async with world_lock:
         with connect_db() as conn:
-            save_person(conn, p)
-            if target:
-                save_person(conn, target)
-            add_event_db(conn, kind, msg)
-            world["ai_decisions"] += 1
-            world["last_ai_error"] = None
-            store_meta(conn)
-            conn.commit()
+            current_people=load_people(conn)
+            by_id={int(person["id"]):person for person in current_people}
+            p=by_id.get(int(person_id))
+            if not p:return False
+            action=decision["action"]
+            p["goal"]=decision["goal"]
+            p["life_goal"]=decision["life_goal"] or p.get("life_goal") or default_life_goal(p)
+            p["plan_step"]=decision["plan_step"]
+            p["plan_progress"]=max(0,min(100,int(p.get("plan_progress",0))+decision["plan_progress_delta"]))
+            p["mood"]=decision["emotion"]
+            p["happiness"]=max(0,min(100,int(p.get("happiness",50))+decision["happiness_delta"]))
+            p["stress"]=max(0,min(100,int(p.get("stress",0))+decision["stress_delta"]))
+            p["decision_count"]=int(p.get("decision_count",0))+1
+            p["last_decision"]={"day":world["day"],"time":clock_text(),"action":action,"reason":decision["reason"]}
+            history=p.setdefault("decision_history",[])
+            history.append({"day":world["day"],"time":clock_text(),"action":action,"goal":p["goal"],"reason":decision["reason"]})
+            p["decision_history"]=history[-12:]
+            target_id=decision.get("target_resident_id")
+            target=by_id.get(int(target_id)) if isinstance(target_id,int) else None
+            if target and target["id"]==p["id"]:target=None
+            if action in {"socialize","help","argue","reconcile","avoid"} and target:
+                left=p.setdefault("relationships",{}).setdefault(str(target["id"]),{"label":"acquaintance","trust":40,"history":[]})
+                right=target.setdefault("relationships",{}).setdefault(str(p["id"]),{"label":"acquaintance","trust":40,"history":[]})
+                change=decision["relationship_change"]
+                trust_change={"meet":3,"friendly":6,"tense":-9,"mend":5,"none":0}.get(change,0)
+                left["trust"]=max(0,min(100,int(left.get("trust",40))+trust_change))
+                right["trust"]=max(0,min(100,int(right.get("trust",40))+trust_change))
+                labels={"meet":"acquaintance","friendly":"friend","tense":"strained","mend":"repaired"}
+                if change in labels:left["label"]=right["label"]=labels[change]
+                for relation in (left,right):
+                    relation.setdefault("history",[]).append({"day":world["day"],"event":change or action})
+                    relation["history"]=relation["history"][-12:]
+                if left.get("label")=="friend" and int(target["id"]) not in p.setdefault("friend_ids",[]):p["friend_ids"].append(int(target["id"]))
+                if right.get("label")=="friend" and int(p["id"]) not in target.setdefault("friend_ids",[]):target["friend_ids"].append(int(p["id"]))
+                if action in {"socialize","help","reconcile"}:
+                    set_destination(p,"social",p["goal"],target.get("position",p["position"]))
+                    add_memory(target,f"{p['name']} {action}ed with me. I need to decide how I feel about it.",importance=2)
+                elif action=="argue":
+                    p["stress"]=min(100,p["stress"]+3);target["stress"]=min(100,int(target.get("stress",0))+2)
+                    add_memory(target,f"I had a disagreement with {p['name']} about {decision['goal']}.",importance=3)
+                elif action=="avoid":
+                    set_destination(p,"home","Taking some space from "+target["name"],p["home"])
+            elif action=="socialize":
+                set_destination(p,"social",p["goal"],[500,350])
+            if action=="rest":
+                set_destination(p,"home",p["goal"],p["home"]);p["energy"]=min(100,int(p.get("energy",50))+10)
+            elif action=="work":
+                building=workplace_for(p)
+                set_destination(p,"work",p["goal"],[building["x"]+building["w"]//2,building["y"]+building["h"]//2])
+                p["money"]=float(p.get("money",0))+5;p["energy"]=max(0,int(p.get("energy",50))-2)
+                p.setdefault("skills",{})[str(p.get("job","work"))]=min(100,int(p.get("skills",{}).get(str(p.get("job","work")),0))+1)
+            elif action=="shop" and float(p.get("money",0))>=30:
+                p["money"]-=30;p["happiness"]=min(100,p["happiness"]+2);set_destination(p,"social",p["goal"],[515,130])
+            elif action=="go_home":
+                set_destination(p,"home",p["goal"],p["home"])
+            elif action=="date":
+                partner=by_id.get(int(p.get("partner_id") or -1))
+                if partner and p.get("marriage_status")=="dating":
+                    score=min(100,int(p.get("relationship_score",50))+5)
+                    p["relationship_score"]=partner["relationship_score"]=score
+                    set_destination(p,"social","Spending time with "+partner["name"],partner.get("position",p["position"]))
+                    add_memory(partner,"I spent time with "+p["name"]+".",importance=2)
+                else:
+                    set_destination(p,"social","Meeting people and looking for a connection",[520,350])
+            elif action=="propose":
+                partner=by_id.get(int(p.get("partner_id") or -1))
+                if partner and p.get("marriage_status")=="dating" and int(p.get("relationship_score",0))>=72:
+                    p["marriage_status"]=partner["marriage_status"]="married"
+                    p["marriage_day"]=partner["marriage_day"]=world["day"]
+                    p.setdefault("relationships",{}).setdefault(str(partner["id"]),{"label":"spouse","trust":70,"history":[]})["label"]="spouse"
+                    partner.setdefault("relationships",{}).setdefault(str(p["id"]),{"label":"spouse","trust":70,"history":[]})["label"]="spouse"
+                    add_event_db(conn,"MARRIAGE",f"{p['name']} proposed to {partner['name']} and they got married.")
+                    add_memory(p,"I married "+partner["name"]+".",importance=5);add_memory(partner,"I married "+p["name"]+".",importance=5)
+            elif action=="care_for_child":
+                children=[q for q in current_people if p["id"] in q.get("parent_ids",[])]
+                if children:
+                    child=children[0]
+                    set_destination(p,"home","Spending time with "+child["name"],child.get("home",p["home"]))
+                    add_memory(p,"I spent time caring for "+child["name"]+".",importance=3)
+                    add_memory(child,p["name"]+" spent time caring for me.",importance=3)
+                    save_person(conn,child)
+            elif action=="study":
+                building=BUILDINGS[3]
+                set_destination(p,"work","Studying toward my future",[building["x"]+building["w"]//2,building["y"]+building["h"]//2])
+                p.setdefault("skills",{})["education"]=min(100,int(p.get("skills",{}).get("education",0))+2)
+            elif action=="steal":
+                if p.get("underworld_role") and not p.get("case_open"):
+                    p["crime_intent"]=True;p["crime_cooldown_tick"]=0
+                    add_memory(p,"I decided to take a risk for money. I know there may be consequences.",importance=3)
+                else:
+                    p["goal"]="I thought about taking a shortcut, but decided against it."
+            elif action=="investigate":
+                if p.get("job")=="Police officer":
+                    cursor=conn.execute("UPDATE legal_cases SET evidence=MIN(100,evidence+14),next_tick=? WHERE status='investigating' AND officer_id=?",(world["tick_count"]+1,p["id"]))
+                    add_memory(p,"I followed up on an active police investigation.",importance=3)
+                    if cursor.rowcount==0:set_destination(p,"work","Patrolling my district",[BUILDINGS[6]["x"]+50,BUILDINGS[6]["y"]+50])
+                else:add_memory(p,"I looked into a concern in my neighbourhood.",importance=2)
+            elif action=="defend_case":
+                if p.get("job")=="Lawyer":
+                    conn.execute("UPDATE legal_cases SET evidence=MAX(0,evidence-10),next_tick=? WHERE status='trial' AND lawyer_id=?",(world["tick_count"]+1,p["id"]))
+                    add_memory(p,"I prepared a defence for a client.",importance=3)
+            elif action=="review_case":
+                if p.get("job")=="Judge":
+                    add_memory(p,"I reviewed a case and considered whether the evidence was fair.",importance=3)
+            elif action=="report":
+                add_memory(p,"I decided to report a concern to the authorities.",importance=2)
+                add_event_db(conn,"REPORT",p["name"]+" reported a concern to the authorities.")
+            memory=decision.get("memory") or decision.get("dialogue")
+            add_memory(p,memory,importance=3 if action in {"propose","care_for_child","investigate","defend_case","review_case","steal"} else 2)
+            if target and action in {"socialize","help","argue","reconcile","avoid"}:save_person(conn,target)
+            save_person(conn,p)
+            msg=f"{p['name']} decided to {action.replace('_',' ')}. {p['goal']}"
+            if target:msg=f"{p['name']} · {action.replace('_',' ')} · {target['name']}. {p['goal']}"
+            add_event_db(conn,"AI THOUGHT",msg)
+            add_agent_log("DECISION","SUCCESS",f"{p['name']} chose to {action.replace('_',' ')}. {decision['reason']}",resident_id=p["id"],resident_name=p["name"],detail=decision["dialogue"] or decision["reason"])
+            world["ai_decisions"]+=1;world["last_ai_error"]=None
+            store_meta(conn);conn.commit()
     return True
+
+
+async def run_scheduled_agent_turn(person_id: int) -> None:
+    try:
+        await execute_agent_turn(person_id)
+    finally:
+        pending_agent_turns.discard(int(person_id))
+
+
+def track_background_task(coroutine) -> asyncio.Task:
+    task=asyncio.create_task(coroutine)
+    background_tasks.add(task)
+    task.add_done_callback(background_tasks.discard)
+    return task
 
 
 def nearby_pair(a: dict[str, Any], b: dict[str, Any], radius: float = 180) -> bool:
@@ -851,6 +1013,12 @@ async def create_autonomous_conversation(person_a_id: int, person_b_id: int) -> 
         add_agent_log("SOCIAL", "ERROR", f"Conversation between {a['name']} and {b['name']} failed: {str(exc)[:260]}", resident_id=initiator["id"], resident_name=initiator["name"])
         return False
 
+    with connect_db() as conn:
+        latest={int(person["id"]):person for person in load_people(conn)}
+        fresh_a,fresh_b=latest.get(int(person_a_id)),latest.get(int(person_b_id))
+        if not fresh_a or not fresh_b:return False
+        a,b=fresh_a,fresh_b
+        initiator=a if initiator["id"]==a["id"] else b
     names = {int(a["id"]): a["name"], int(b["id"]): b["name"]}
     transcript = [{"speaker": names[line["speaker_id"]], "speaker_id": line["speaker_id"], "text": line["text"]} for line in exchange["lines"]]
     rendered = "\n".join(f"{line['speaker']}: {line['text']}" for line in transcript)
@@ -1161,22 +1329,30 @@ def advance_world() -> list[int]:
 
 
 async def simulation_loop() -> None:
+    global social_conversation_running
     while True:
         await asyncio.sleep(TICK_SECONDS)
-        if not world["running"]:
-            continue
-        if time.time() - world.get("provider_checked_at", 0.0) > 30:
+        if not world["running"]:continue
+        if time.time()-world.get("provider_checked_at",0.0)>30:
             await refresh_ollama_status()
         async with world_lock:
-            selected = await asyncio.to_thread(advance_world)
+            selected=await asyncio.to_thread(advance_world)
+        # Queue small batches of minds without waiting for Ollama. The map, clock and needs keep ticking.
         if ai_is_enabled() and selected:
-            semaphore = asyncio.Semaphore(AI_CONCURRENCY)
-            async def limited(pid: int) -> None:
-                async with semaphore:
-                    await execute_agent_turn(pid)
-            await asyncio.gather(*(limited(pid) for pid in selected), return_exceptions=True)
-        if world["running"] and world["tick_count"] % SOCIAL_INTERVAL_TICKS == 0:
-            await maybe_run_autonomous_conversation()
+            for person_id in selected:
+                if person_id in pending_agent_turns or len(pending_agent_turns)>=MAX_PENDING_AGENT_TURNS:continue
+                pending_agent_turns.add(int(person_id))
+                track_background_task(run_scheduled_agent_turn(int(person_id)))
+        # Conversations also run in the model queue, never on the simulation's critical path.
+        if world["running"] and ai_is_enabled() and world["tick_count"]%SOCIAL_INTERVAL_TICKS==0 and not social_conversation_running:
+            social_conversation_running=True
+            async def social_job():
+                global social_conversation_running
+                try:
+                    await maybe_run_autonomous_conversation()
+                finally:
+                    social_conversation_running=False
+            track_background_task(social_job())
         async with db_lock:
             with connect_db() as conn:
                 store_meta(conn)
@@ -1198,6 +1374,9 @@ async def lifespan(app: FastAPI):
             await worker_task
         except asyncio.CancelledError:
             pass
+    for task in list(background_tasks):task.cancel()
+    if background_tasks:await asyncio.gather(*background_tasks,return_exceptions=True)
+    background_tasks.clear();pending_agent_turns.clear()
 
 
 app = FastAPI(title="ORBIT Living City API", version="0.2.0", lifespan=lifespan)

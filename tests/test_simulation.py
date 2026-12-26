@@ -357,3 +357,64 @@ def test_social_exchange_can_progress_dating_couple_to_marriage(city,monkeypatch
     assert asyncio.run(city.create_autonomous_conversation(1,2))
     assert city.get_person(1)["marriage_status"]=="married"
     assert city.get_person(2)["marriage_status"]=="married"
+
+
+def test_resident_mind_migration_adds_distinct_long_term_goals(city):
+    first=city.get_person(1);second=city.get_person(2)
+    assert first["life_goal"]
+    assert first["plan_step"]
+    assert first["plan_progress"]==0
+    assert first["decision_history"]==[]
+    assert "life_goal" in second
+
+
+def test_relevant_memory_recall_prioritizes_important_personal_events(city):
+    person=city.get_person(1)
+    city.add_memory(person,"I bought groceries after work.")
+    city.add_memory(person,"My sister promised to help me after the court hearing.",importance=5)
+    city.add_memory(person,"I walked through the garden.")
+    recalled=city.recall_relevant_memories(person,2)
+    texts=[item["text"] for item in recalled]
+    assert any("sister promised" in text for text in texts)
+
+
+def test_decision_normalizer_keeps_goal_plan_and_reason(city):
+    result=city.normalize_decision(json.dumps({
+        "action":"study","goal":"I want to improve my qualifications.",
+        "life_goal":"Become a skilled architect and support my family.",
+        "plan_step":"Complete my evening design course.",
+        "plan_progress_delta":4,"reason":"The course improves my career prospects.",
+        "emotion":"determined","memory":"I enrolled in a course.",
+        "happiness_delta":1,"stress_delta":-1
+    }))
+    assert result["action"]=="study"
+    assert result["life_goal"].startswith("Become a skilled")
+    assert result["plan_progress_delta"]==4
+    assert result["reason"].startswith("The course")
+
+
+def test_agent_turn_applies_result_to_latest_resident_state(city,monkeypatch):
+    person=city.get_person(1)
+    async def delayed_brain(snapshot,people):
+        # Simulate the simulation moving this person while Ollama thinks.
+        latest=city.get_person(1)
+        latest["position"]=[777,555]
+        latest["energy"]=31
+        with city.connect_db() as conn:
+            city.save_person(conn,latest);conn.commit()
+        return {
+            "action":"rest","goal":"Recover after a tiring shift.","life_goal":"Build a stable life.",
+            "plan_step":"Save money for a better apartment.","plan_progress_delta":1,
+            "reason":"My energy is low and I need to recover.","emotion":"tired",
+            "dialogue":"","target_resident_id":None,"relationship_change":"none",
+            "memory":"I felt exhausted after work.","happiness_delta":0,"stress_delta":-1
+        }
+    monkeypatch.setattr(city,"call_resident_brain",delayed_brain)
+    assert asyncio.run(city.execute_agent_turn(1))
+    latest=city.get_person(1)
+    assert latest["position"]==[777,555]
+    assert latest["energy"]>=31
+    assert latest["life_goal"]=="Build a stable life."
+    assert latest["last_decision"]["action"]=="rest"
+
+
