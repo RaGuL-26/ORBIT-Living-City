@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b121a">
+<title>ORBIT — Living City</title>
+<style>
+:root{color-scheme:dark;--bg:#0b121a;--panel:#111e29;--panel2:#172735;--line:#263b4a;--muted:#8ea4b5;--ink:#eaf3f7;--mint:#79dfc9;--gold:#f2c77c;--pink:#ef98aa;--violet:#aaa3f5;--red:#fb8585;--green:#8ad5a7}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% -20%,#203746 0,#0b121a 58%);color:var(--ink);font:14px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}button,input,select{font:inherit}button{cursor:pointer;border:1px solid var(--line);border-radius:9px;padding:8px 11px;background:#1a2b38;color:var(--ink);transition:.15s}button:hover{border-color:var(--mint);background:#213c46}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--mint);outline-offset:2px}.top{height:62px;display:flex;align-items:center;justify-content:space-between;padding:0 22px;border-bottom:1px solid var(--line);background:#0d1721ed;position:sticky;top:0;z-index:10;backdrop-filter:blur(12px)}.brand{font-weight:900;letter-spacing:.19em;font-size:17px}.brand b{color:var(--mint)}.tagline{color:var(--muted);font-size:10px;letter-spacing:.15em;margin-left:13px}.topright{display:flex;align-items:center;gap:9px;color:var(--muted);font-size:11px}.live{width:7px;height:7px;border-radius:50%;background:var(--green);display:inline-block;box-shadow:0 0 10px #8ad5a7}.shell{max-width:1680px;margin:auto;padding:17px}.metrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:13px}.metric,.panel{border:1px solid var(--line);border-radius:13px;background:linear-gradient(145deg,#142330,#101b25)}.metric{padding:11px 14px}.metric label{display:block;color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.13em}.metric strong{font-size:22px;display:block;margin-top:3px;font-variant-numeric:tabular-nums}.layout{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(330px,.9fr);gap:13px}.head{padding:12px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px}.head h2{margin:0;font-size:12px;letter-spacing:.13em;text-transform:uppercase}.muted{color:var(--muted)}.tiny{font-size:10px;color:var(--muted)}.mapbox{padding:11px}.town{width:100%;height:auto;display:block;border:1px solid #344a55;border-radius:9px;background:#142d35;touch-action:manipulation}.mapmeta{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 2px 0;color:var(--muted);font-size:10px}.legend{display:flex;gap:12px;flex-wrap:wrap}.key{display:inline-flex;align-items:center;gap:5px}.swatch{width:7px;height:7px;border-radius:50%;display:inline-block}.toolbar{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.toolbar button{padding:7px 9px;font-size:11px}.toolbar button.active{border-color:var(--mint);color:var(--mint);background:#18353a}.side{display:flex;flex-direction:column;gap:13px;min-width:0}.profile{padding:13px}.personhead{display:flex;align-items:center;gap:11px}.avatar{width:46px;height:46px;display:grid;place-items:center;border-radius:14px;background:linear-gradient(140deg,#285160,#8d697c);font-weight:850;font-size:16px}.personhead h3{margin:0;font-size:15px}.persona{color:var(--muted);font-size:10px;margin-top:2px}.pill{display:inline-block;padding:3px 7px;border-radius:30px;background:#203743;color:var(--mint);font-size:9px;margin:5px 4px 0 0}.reason{margin-top:12px;padding:9px 10px;border:1px solid #2b4350;border-radius:9px;background:#0e1a23;font-size:11px}.bars{display:grid;grid-template-columns:63px 1fr 25px;align-items:center;gap:7px;margin-top:9px;color:var(--muted);font-size:10px}.track{height:6px;background:#293b48;border-radius:9px;overflow:hidden}.track i{height:100%;display:block;background:var(--mint);border-radius:9px}.profileactions{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}.profileactions button{font-size:10px;padding:7px 9px}.events{padding:3px 12px;max-height:255px;overflow:auto}.event{padding:8px 1px;border-bottom:1px solid #243542;font-size:11px}.event:last-child{border:0}.eventtime{color:var(--muted);font-size:9px;margin-right:6px}.eventtag{font-size:9px;letter-spacing:.07em;color:var(--gold);margin-right:5px}.tools{padding:9px 11px;display:flex;gap:6px}.tools input,.tools select{background:#0c1720;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px;min-width:0}.tools input{flex:1}.roster{max-height:280px;overflow:auto;padding:0 9px 9px}.citizen{padding:7px 8px;border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:pointer}.citizen:hover,.citizen.selected{background:#203544}.cname{font-size:11px}.cjob{font-size:9px;color:var(--muted)}.cstate{font-size:9px;color:var(--green);white-space:nowrap}.foot{text-align:center;color:#647e90;font-size:9px;padding:16px 0 5px}.toast{display:none;position:fixed;bottom:17px;left:50%;transform:translateX(-50%);background:#183740;border:1px solid var(--mint);border-radius:10px;padding:9px 14px;z-index:30;box-shadow:0 8px 30px #0008}.empty{padding:15px;color:var(--muted);font-size:11px}
+@media(max-width:980px){.layout{grid-template-columns:1fr}.side{display:grid;grid-template-columns:1fr 1fr}.side>.panel:first-child{grid-column:1/-1}.roster{max-height:250px}}
+@media(max-width:620px){.shell{padding:9px}.top{padding:0 12px;height:56px}.tagline{display:none}.topright{font-size:10px;gap:6px}.metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.metric{padding:9px 10px}.metric strong{font-size:19px}.side{display:flex}.head{align-items:flex-start}.head h2{font-size:11px}.toolbar{justify-content:flex-end}.toolbar button{padding:6px 8px}.mapmeta{display:block}.legend{margin-top:7px}.events{max-height:210px}}
+</style>
+</head>
+<body>
+<header class="top"><div><span class="brand"><b>◉</b> ORBIT</span><span class="tagline">A CITY THAT LIVES</span></div><div class="topright"><span class="live" id="liveDot"></span><span id="runStatus">SIMULATION LIVE</span><span>·</span><span id="clock">DAY 01 · 07:00</span></div></header>
+<main class="shell">
+<section class="metrics">
+<div class="metric"><label>Population</label><strong id="mPop">250</strong></div>
+<div class="metric"><label>Average happiness</label><strong id="mHappy">—</strong></div>
+<div class="metric"><label>Working now</label><strong id="mWork">—</strong></div>
+<div class="metric"><label>Open cases</label><strong id="mCases">0</strong></div>
+<div class="metric"><label>Public trust</label><strong id="mTrust">—</strong></div>
+</section>
+<div class="layout">
+<section class="panel">
+<div class="head"><div><h2>Living map <span class="tiny">/ DISTRICT VIEW</span></h2><div class="tiny" id="districtCaption">250 residents · 8 neighbourhoods</div></div><div class="toolbar" id="speeds"><button id="pause">Ⅱ Pause</button><button data-speed="1" class="active">1×</button><button data-speed="3">3×</button><button data-speed="8">8×</button></div></div>
+<div class="mapbox"><canvas id="map" class="town" width="1000" height="620" aria-label="Orbit city map. Select a resident marker to inspect them."></canvas><div class="mapmeta"><span>Tap a person marker to follow their day</span><div class="legend"><span class="key"><i class="swatch" style="background:#79dfc9"></i>Home</span><span class="key"><i class="swatch" style="background:#f2c77c"></i>Work</span><span class="key"><i class="swatch" style="background:#ef98aa"></i>Social</span><span class="key"><i class="swatch" style="background:#aaa3f5"></i>Police</span></div></div></div>
+</section>
+<aside class="side">
+<section class="panel"><div class="head"><h2>Resident dossier</h2><span class="tiny" id="profileId">CITIZEN 001</span></div><div class="profile" id="profile"></div></section>
+<section class="panel"><div class="head"><h2>City pulse</h2><span class="tiny">RECENT EVENTS</span></div><div class="events" id="events"></div></section>
+<section class="panel"><div class="head"><h2>Citizen directory</h2><span class="tiny">250 RECORDS</span></div><div class="tools"><input id="search" placeholder="Find a resident…"><select id="filter"><option value="all">Everyone</option><option value="work">Working</option><option value="home">At home</option><option value="social">Social</option><option value="sleep">Sleeping</option><option value="detained">In custody</option></select></div><div class="roster" id="roster"></div></section>
+</aside></div>
+<div class="foot">ORBIT LIVING CITY · LOCAL SIMULATION · PROGRESS SAVED IN THIS BROWSER</div>
+</main><div class="toast" id="toast"></div>
+<script>
+(()=>{
+'use strict';
+const $=id=>document.getElementById(id),canvas=$('map'),ctx=canvas.getContext('2d');
+const FIRST=['Aarav','Mira','Kavin','Ananya','Ishaan','Meera','Arjun','Nila','Dev','Tara','Rohan','Diya','Vikram','Aditi','Sanjay','Priya','Naveen','Keerthi','Aditya','Janani','Rahul','Ira','Surya','Lavanya','Manoj','Pooja','Gautham','Riya','Ashwin','Anu','Kabir','Sahana','Varun','Asha','Pranav','Leela'];
+const LAST=['Sharma','Iyer','Kumar','Rao','Menon','Patel','Nair','Reddy','Das','Kapoor','Krishnan','Thomas','Bose','Jain','Pillai','Singh','Varma','Gupta','Fernandes','Mohan','Balan','Mistry'];
+const JOBS=['Teacher','Nurse','Software engineer','Shop owner','Police officer','Chef','Driver','Artist','Accountant','Mechanic','Student','Journalist','Builder','Designer','Doctor','Barista','Electrician','Lawyer','Gardener','Researcher'];
+const DISTRICTS=['Old Quarter','Market Square','Riverside','Tech Park','Garden Ward','Harbour','University Hill','Central Ward'];
+const BUILDINGS=[
+{name:'Old Quarter',x:55,y:65,w:230,h:155,c:'#28525a',kind:'homes'},
+{name:'Market Square',x:365,y:55,w:250,h:150,c:'#655337',kind:'market'},
+{name:'Tech Park',x:715,y:65,w:220,h:165,c:'#344f68',kind:'work'},
+{name:'University',x:60,y:370,w:235,h:165,c:'#4c486a',kind:'school'},
+{name:'Hospital',x:380,y:375,w:220,h:155,c:'#63434d',kind:'hospital'},
+{name:'Green Park',x:710,y:370,w:230,h:170,c:'#315d49',kind:'park'}
+];
+let rngSeed=82721;const rand=()=>{rngSeed=(Math.imul(rngSeed,1664525)+1013904223)>>>0;return rngSeed/4294967296};
+const pick=a=>a[Math.floor(rand()*a.length)];
+const defaults=()=>Array.from({length:250},(_,i)=>{
+ const name=FIRST[i%FIRST.length]+' '+LAST[Math.floor(i/FIRST.length)%LAST.length]+' '+(i>=FIRST.length*LAST.length?'': '');
+ const home=[85+rand()*175,95+rand()*115],job=pick(JOBS),district=DISTRICTS[i%DISTRICTS.length];
+ return {id:i+1,name,age:18+Math.floor(rand()*52),job,district,home,pos:[...home],state:'home',goal:'Getting ready for the day',happiness:50+rand()*42,energy:48+rand()*48,stress:8+rand()*48,trust:45+rand()*48,money:800+Math.floor(rand()*9500),family:Math.floor(i/3)+1,partner:null,friends:[],known:[],history:[],detainedUntil:0,caseOpen:false,caseText:'',lastActivity:-99};
+});
+let people=defaults();
+people.forEach((p,i)=>{if(i%4===0&&i+1<people.length){p.partner=i+2;people[i+1].partner=i+1}for(let k=0;k<3;k++){const f=1+Math.floor(rand()*250);if(f!==p.id&&!p.friends.includes(f))p.friends.push(f)}});
+let saved=null;try{saved=JSON.parse(localStorage.getItem('orbit-city-save-v1')||'null')}catch(e){}
+let day=1,minute=7*60,paused=false,speed=1,selected=0,tick=0,events=[],cases=0,police=[{x:820,y:285},{x:845,y:300}];
+if(saved&&saved.people?.length===250){people=saved.people;day=saved.day||1;minute=saved.minute||420;events=saved.events||[];cases=saved.cases||0}
+const timeLabel=()=> 'D'+String(day).padStart(2,'0')+' '+String(Math.floor(minute/60)).padStart(2,'0')+':'+String(minute%60).padStart(2,'0');
+function save(){try{localStorage.setItem('orbit-city-save-v1',JSON.stringify({people,day,minute,events:events.slice(0,40),cases}))}catch(e){}}
+function event(kind,msg){events.unshift({kind,msg,time:timeLabel()});events=events.slice(0,50);drawEvents()}
+function near(a,b,r){return Math.hypot(a[0]-b[0],a[1]-b[1])<r}
+function setState(p,state,goal,pos){p.state=state;p.goal=goal;if(pos)p.pos=pos}
+function moveTo(x,y){return [x+(rand()-.5)*75,y+(rand()-.5)*55]}
+function chooseRoutine(p){
+ const hour=Math.floor(minute/60);
+ if(p.detainedUntil>day){setState(p,'detained','Being held while the case is reviewed',[820,285]);return}
+ if(hour>=23||hour<6){setState(p,'sleep','Sleeping at home',moveTo(p.home[0],p.home[1]));return}
+ if(hour>=6&&hour<8){setState(p,'home','Breakfast and getting ready',moveTo(p.home[0],p.home[1]));return}
+ if(hour>=8&&hour<17&&p.job!=='Student'){let b=BUILDINGS[p.id%3+1];setState(p,'work','On shift: '+p.job,moveTo(b.x+b.w/2,b.y+b.h/2));return}
+ if(hour>=8&&hour<17&&p.job==='Student'){let b=BUILDINGS[3];setState(p,'work','Attending classes',moveTo(b.x+b.w/2,b.y+b.h/2));return}
+ if(hour>=17&&hour<21&&rand()<.57){setState(p,'social','Spending time around the city',moveTo(500,300));return}
+ setState(p,'home','At home with household',moveTo(p.home[0],p.home[1]));
+}
+function encounter(p){
+ const candidates=people.filter(q=>q.id!==p.id&&near(p.pos,q.pos,95)&&q.state!=='detained');
+ if(!candidates.length)return;
+ const q=pick(candidates),known=p.known.includes(q.id);
+ if(!known&&rand()<.2){p.known.push(q.id);q.known.push(p.id);p.friends.push(q.id);q.friends.push(p.id);p.happiness=Math.min(100,p.happiness+3);q.happiness=Math.min(100,q.happiness+3);event('SOCIAL',p.name+' met '+q.name+'. They may cross paths again.')}
+ else if(known&&rand()<.035){p.stress=Math.min(100,p.stress+5);q.stress=Math.min(100,q.stress+3);event('TENSION',p.name+' and '+q.name+' had a disagreement.')}
+ else if(known&&rand()<.08){p.trust=Math.min(100,p.trust+1);q.trust=Math.min(100,q.trust+1);p.happiness=Math.min(100,p.happiness+1)}
+}
+function updateOneMinute(){
+ minute++;tick++;
+ if(minute>=1440){minute=0;day++;event('CITY','Day '+day+' begins. The neighbourhoods stir awake.')}
+ people.forEach(p=>{
+  if(tick%5===0)chooseRoutine(p);
+  if(p.state==='sleep'){p.energy=Math.min(100,p.energy+.8);p.stress=Math.max(0,p.stress-.25)}
+  else if(p.state==='work'){p.energy=Math.max(5,p.energy-.12);p.stress=Math.min(100,p.stress+.035);if(tick%60===0)p.money+=8}
+  else if(p.state==='social'){p.energy=Math.max(5,p.energy-.05);p.stress=Math.max(0,p.stress-.12);if(rand()<.12)encounter(p)}
+  else if(p.state==='home'){p.energy=Math.min(100,p.energy+.12);p.stress=Math.max(0,p.stress-.08)}
+  if(p.energy<18)p.goal='Feeling exhausted · needs rest';
+  // A small, bounded chance of property crime; incidents create cases and a police response.
+  if(p.state==='social'&&p.money>250&&rand()<.000018&&!p.caseOpen&&p.detainedUntil<=day){
+   p.money-=Math.min(p.money,120);p.caseOpen=true;p.caseText='Suspected market-area theft';cases++;
+   event('POLICE',p.name+' is suspected in a theft report. A case has been opened.');
+   const victim=pick(people.filter(q=>q.id!==p.id));victim.happiness=Math.max(0,victim.happiness-4);victim.trust=Math.max(0,victim.trust-2);
+  }
+  if(p.caseOpen&&rand()<.0006){p.caseOpen=false;p.detainedUntil=day+1;p.state='detained';p.goal='In custody pending review';p.pos=[820,285];cases=Math.max(0,cases-1);event('JUSTICE',p.name+' was detained for review after a reported incident.')}
+ });
+ if(tick%10===0)save();
+ render();
+}
+function drawMap(){
+ const w=1000,h=620;ctx.clearRect(0,0,w,h);ctx.fillStyle='#18383b';ctx.fillRect(0,0,w,h);
+ // water and park corridors
+ ctx.fillStyle='#204d5b';ctx.beginPath();ctx.moveTo(0,270);ctx.bezierCurveTo(260,220,350,335,560,280);ctx.bezierCurveTo(730,235,820,310,1000,255);ctx.lineTo(1000,315);ctx.bezierCurveTo(820,370,730,295,560,340);ctx.bezierCurveTo(350,395,260,280,0,330);ctx.closePath();ctx.fill();
+ // roads
+ ctx.strokeStyle='#667779';ctx.globalAlpha=.36;ctx.lineWidth=26;
+ [[0,305,1000,305],[500,0,500,620],[0,245,1000,245],[0,565,1000,565]].forEach(a=>{ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(a[2],a[3]);ctx.stroke()});ctx.globalAlpha=1;
+ BUILDINGS.forEach(b=>{ctx.fillStyle=b.c;ctx.strokeStyle='#8ca2a4';ctx.lineWidth=2;ctx.beginPath();ctx.roundRect(b.x,b.y,b.w,b.h,10);ctx.fill();ctx.stroke();ctx.fillStyle='#d5e5e5';ctx.font='bold 14px system-ui';ctx.fillText(b.name,b.x+12,b.y+23);ctx.fillStyle='#b5c9c8';ctx.globalAlpha=.25;for(let x=b.x+16;x<b.x+b.w-12;x+=27)for(let y=b.y+40;y<b.y+b.h-10;y+=26)ctx.fillRect(x,y,9,8);ctx.globalAlpha=1});
+ ctx.fillStyle='#c3d4d3';ctx.font='10px system-ui';ctx.fillText('RIVERSIDE PROMENADE',18,18);ctx.fillText('ORBIT CENTRAL',845,604);
+ people.forEach(p=>{let color=p.state==='work'?'#f2c77c':p.state==='social'?'#ef98aa':p.state==='detained'?'#aaa3f5':'#79dfc9';let x=p.pos[0],y=p.pos[1];ctx.beginPath();ctx.fillStyle=color;ctx.globalAlpha=.85;ctx.arc(x,y, p.id===selected+1?5.6:2.5,0,Math.PI*2);ctx.fill();ctx.globalAlpha=1;if(p.id===selected+1){ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.beginPath();ctx.arc(x,y,10,0,Math.PI*2);ctx.stroke()}});
+ police.forEach(p=>{ctx.fillStyle='#aaa3f5';ctx.fillRect(p.x-4,p.y-4,8,8)});
+}
+function renderProfile(){
+ const p=people[selected];$('profileId').textContent='CITIZEN '+String(p.id).padStart(3,'0');
+ const spouse=p.partner?people[p.partner-1]?.name:'None';const bars=[['Happiness',p.happiness],['Energy',p.energy],['Stress',100-p.stress],['Trust',p.trust]];
+ $('profile').innerHTML='<div class="personhead"><div class="avatar">'+p.name.split(' ').map(x=>x[0]).join('')+'</div><div><h3>'+p.name+'</h3><div class="persona">'+p.age+' years · '+p.job+' · '+p.district+'</div><span class="pill">'+p.state.toUpperCase()+'</span><span class="pill">HOUSEHOLD '+p.family+'</span></div></div><div class="reason"><span class="muted">CURRENT INTENTION</span><br>'+p.goal+'</div>'+bars.map(([n,v])=>'<div class="bars"><span>'+n+'</span><div class="track"><i style="width:'+Math.max(0,Math.min(100,v))+'%"></i></div><b>'+Math.round(v)+'</b></div>').join('')+'<div class="tiny" style="margin-top:12px">Wallet <b style="color:var(--ink)">₹'+p.money.toLocaleString('en-IN')+'</b> · Friends '+p.friends.length+' · Known '+p.known.length+'</div><div class="tiny" style="margin-top:5px">Partner: '+spouse+' · Open case: '+(p.caseOpen?'Yes':'No')+'</div><div class="profileactions"><button id="follow">◎ Follow</button><button id="chat">＋ Say hello</button><button id="history">☷ Recent memory</button></div>';
+ $('follow').onclick=()=>{drawMap();toast('Following '+p.name+' on the city map')};
+ $('chat').onclick=()=>{const q=people.find(q=>p.known.includes(q.id));if(q){p.happiness=Math.min(100,p.happiness+3);p.stress=Math.max(0,p.stress-2);q.happiness=Math.min(100,q.happiness+2);event('SOCIAL',p.name+' spent a moment talking with '+q.name+'.')}else{p.happiness=Math.min(100,p.happiness+2);event('SOCIAL',p.name+' took a quiet moment to connect with someone nearby.')}renderProfile()};
+ $('history').onclick=()=>toast('Known encounters: '+p.known.length+' · Social memory is stored locally');
+}
+function drawEvents(){$('events').innerHTML=events.slice(0,18).map(e=>'<div class="event"><span class="eventtime">'+e.time+'</span><span class="eventtag">'+e.kind+'</span>'+e.msg+'</div>').join('')||'<div class="empty">The city is quiet. Events will appear as residents go about their lives.</div>'}
+function drawRoster(){
+ const query=$('search').value.toLowerCase(),filter=$('filter').value;
+ const shown=people.filter(p=>(p.name.toLowerCase().includes(query)||p.job.toLowerCase().includes(query)||p.district.toLowerCase().includes(query))&&(filter==='all'||p.state===filter)).slice(0,80);
+ $('roster').innerHTML=shown.map(p=>'<div class="citizen '+(p.id===selected+1?'selected':'')+'" data-id="'+p.id+'"><div><div class="cname">'+p.name+'</div><div class="cjob">'+p.job+' · '+p.district+'</div></div><span class="cstate">'+p.state+'</span></div>').join('')||'<div class="empty">No residents match that search.</div>';
+ document.querySelectorAll('.citizen').forEach(el=>el.onclick=()=>{selected=+el.dataset.id-1;renderProfile();drawRoster();drawMap()});
+}
+function render(){
+ $('clock').textContent='DAY '+String(day).padStart(2,'0')+' · '+String(Math.floor(minute/60)).padStart(2,'0')+':'+String(minute%60).padStart(2,'0');
+ $('mHappy').textContent=Math.round(people.reduce((s,p)=>s+p.happiness,0)/people.length)+'%';
+ $('mWork').textContent=people.filter(p=>p.state==='work').length;
+ $('mCases').textContent=cases;
+ $('mTrust').textContent=Math.round(people.reduce((s,p)=>s+p.trust,0)/people.length)+'%';
+ drawMap();renderProfile();drawRoster();drawEvents();
+}
+function toast(msg){$('toast').textContent=msg;$('toast').style.display='block';clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('toast').style.display='none',1700)}
+canvas.addEventListener('click',e=>{const r=canvas.getBoundingClientRect(),x=(e.clientX-r.left)*1000/r.width,y=(e.clientY-r.top)*620/r.height;let nearest=24,hit=-1;people.forEach((p,i)=>{const d=Math.hypot(p.pos[0]-x,p.pos[1]-y);if(d<nearest){nearest=d;hit=i}});if(hit>=0){selected=hit;renderProfile();drawRoster();drawMap()}});
+$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'▶ Resume':'Ⅱ Pause';$('runStatus').textContent=paused?'SIMULATION PAUSED':'SIMULATION LIVE';$('liveDot').style.background=paused?'#f2c77c':'#8ad5a7'};
+document.querySelectorAll('[data-speed]').forEach(b=>b.onclick=()=>{speed=Number(b.dataset.speed);document.querySelectorAll('[data-speed]').forEach(x=>x.classList.toggle('active',x===b))});
+$('search').addEventListener('input',drawRoster);$('filter').addEventListener('change',drawRoster);
+people.forEach(chooseRoutine);
+if(!events.length){event('CITY','Welcome to Orbit. 250 residents are beginning their lives here.');event('WORK','The market, hospital, university and local businesses are open.')}
+render();
+setInterval(()=>{if(!paused){for(let i=0;i<speed;i++)updateOneMinute()}},1000);
+window.addEventListener('beforeunload',save);
+})();
+</script>
+</body></html>
