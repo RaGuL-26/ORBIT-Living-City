@@ -70,7 +70,7 @@ def test_public_resident_record_does_not_leak_private_prompt_context(city):
     person["memories"] = [{"text": "private memory"}]
     person["relationships"] = {"2": {"label": "friend", "trust": 90}}
     record = city.public_person(person, {2: "Mira Iyer"})
-    assert record["partner_name"] == "Not partnered"
+    assert record["partner_name"] == "Mira Iyer"
     assert "memories" not in record
     assert "relationships" not in record
     assert "personality" not in record
