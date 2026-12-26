@@ -61,6 +61,7 @@ world_lock = asyncio.Lock()
 model_request_semaphore = asyncio.Semaphore(AI_CONCURRENCY)
 background_tasks: set[asyncio.Task] = set()
 pending_agent_turns: set[int] = set()
+in_flight_model_requests: set[int] = set()
 social_conversation_running = False
 world: dict[str, Any] = {"day": 1, "minute": 420, "running": True, "speed": 1, "tick_count": 0, "ai_cursor": 0, "ai_decisions": 0, "life_year": 1, "last_ai_error": None, "model_available": False, "provider_checked_at": 0.0}
 worker_task: asyncio.Task | None = None
@@ -106,6 +107,16 @@ def db_init() -> None:
             outcome TEXT, sentence_days INTEGER NOT NULL DEFAULT 0
         )""")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_legal_cases_active ON legal_cases(status,next_tick)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS case_details (
+            case_id INTEGER PRIMARY KEY, incident_summary TEXT NOT NULL, motive TEXT NOT NULL,
+            suspect_context TEXT NOT NULL, victim_impact TEXT NOT NULL, witness_ids TEXT NOT NULL DEFAULT '[]'
+        )""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS case_timeline (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER NOT NULL, created_at TEXT NOT NULL,
+            world_day INTEGER NOT NULL, world_time TEXT NOT NULL, kind TEXT NOT NULL,
+            headline TEXT NOT NULL, detail TEXT NOT NULL
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_case_timeline_case ON case_timeline(case_id,id)")
         conn.execute("CREATE TABLE IF NOT EXISTS world_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         conn.commit()
     with connect_db() as conn:
@@ -125,6 +136,7 @@ def db_init() -> None:
         migrate_autonomous_social_life(conn)
         migrate_life_society(conn)
         migrate_resident_minds(conn)
+        migrate_case_journal(conn)
         if conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0:
             add_event_db(conn, "CITY", "Welcome to Orbit. 250 residents have a home, a job and a life to build.")
 
@@ -331,6 +343,44 @@ def add_event_db(conn: sqlite3.Connection, kind: str, message: str) -> None:
     conn.execute("INSERT INTO events(created_at, kind, message) VALUES(?, ?, ?)", (datetime.now(timezone.utc).isoformat(), kind, message))
 
 
+def record_case_event(conn: sqlite3.Connection, case_id: int, kind: str, headline: str, detail: str) -> None:
+    """Persist a readable case timeline entry and expose a linked headline in the city feed."""
+    created_at = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        "INSERT INTO case_timeline(case_id,created_at,world_day,world_time,kind,headline,detail) VALUES(?,?,?,?,?,?,?)",
+        (int(case_id), created_at, int(world["day"]), clock_text(), kind[:32], headline[:180], detail[:1200]),
+    )
+    add_event_db(conn, kind.upper(), f"Case #{int(case_id)} · {headline}")
+
+
+def migrate_case_journal(conn: sqlite3.Connection) -> None:
+    """Add life status and a case journal to existing saves without replacing resident data."""
+    for person in load_people(conn):
+        if "life_status" not in person:
+            person["life_status"] = "alive"
+            save_person(conn, person)
+    for row in conn.execute("SELECT * FROM legal_cases").fetchall():
+        case_id = int(row["id"])
+        offense = str(row["offense"] or "Incident")
+        amount = float(row["stolen_amount"] or 0)
+        if offense.lower() == "theft":
+            motive = "Possible financial gain; investigators have not confirmed the suspect's intent."
+            impact = f"The victim lost ₹{amount:,.0f}. The loss remains part of the case record."
+            summary = f"A theft was reported in {row['district']}. Police opened a case and are reviewing the available evidence."
+        else:
+            motive = "The motive has not been established. Investigators are examining the circumstances."
+            impact = "The incident's impact is being documented as the investigation proceeds."
+            summary = f"A {offense.lower()} incident was reported in {row['district']}."
+        conn.execute(
+            "INSERT OR IGNORE INTO case_details(case_id,incident_summary,motive,suspect_context,victim_impact,witness_ids) VALUES(?,?,?,?,?,?)",
+            (case_id, summary, motive, "The named person is a suspect, not proven guilty. Presence and available evidence are being assessed.", impact, "[]"),
+        )
+        exists = conn.execute("SELECT 1 FROM case_timeline WHERE case_id=? LIMIT 1", (case_id,)).fetchone()
+        if not exists:
+            record_case_event(conn, case_id, "RECORD", "Existing case imported", f"This case was already present in your saved city. Current status: {row['status']}; evidence: {row['evidence']}%. Earlier step-by-step notes were not available in the old save.")
+    conn.commit()
+
+
 def add_agent_log(category: str, status: str, message: str, *, resident_id: int | None = None, resident_name: str | None = None, detail: str | None = None) -> None:
     """Persist concise activity; never store prompts or private model reasoning."""
     try:
@@ -364,6 +414,7 @@ def public_person(p: dict[str, Any], partner_names: dict[int, str] | None = None
     partner_name = (partner_names or {}).get(int(p["partner_id"])) if p.get("partner_id") else None
     clean = dict(p)
     clean["partner_name"] = partner_name or "Not partnered"
+    clean.setdefault("life_status","alive")
     clean["memory_count"] = len(p.get("memories", []))
     clean["life_stage"] = p.get("life_stage", life_stage_for_age(p.get("age",18)))
     clean["children_count"] = len(p.get("children_ids", []))
@@ -1153,6 +1204,7 @@ def advance_life_year(conn: sqlite3.Connection, people: list[dict[str,Any]]) -> 
     pending_births=[]
     original_people=list(people)
     for p in original_people:
+        if p.get("life_status","alive")=="deceased":continue
         due=p.get("pregnant_until_year")
         if due and int(due)<=world["life_year"]:
             partner=by_id.get(int(p.get("pregnancy_partner_id") or -1))
@@ -1160,6 +1212,7 @@ def advance_life_year(conn: sqlite3.Connection, people: list[dict[str,Any]]) -> 
                 pending_births.append((p,partner))
             p["pregnant_until_year"]=None;p["pregnancy_partner_id"]=None
     for p in original_people:
+        if p.get("life_status","alive")=="deceased":continue
         p["age"]=int(p.get("age",0))+1
         p["life_stage"]=life_stage_for_age(p["age"])
         if p["age"]>=5 and p.get("job")=="Child":
@@ -1195,34 +1248,89 @@ def advance_life_year(conn: sqlite3.Connection, people: list[dict[str,Any]]) -> 
 
 def advance_justice(conn: sqlite3.Connection, people: list[dict[str,Any]]) -> None:
     by_id={int(p["id"]):p for p in people}
-    officers=[p for p in people if p.get("job")=="Police officer"]
-    lawyers=[p for p in people if p.get("job")=="Lawyer"]
-    judges=[p for p in people if p.get("job")=="Judge"]
+    living=[p for p in people if p.get("life_status","alive")!="deceased"]
+    officers=[p for p in living if p.get("job")=="Police officer"]
+    lawyers=[p for p in living if p.get("job")=="Lawyer"]
+    judges=[p for p in living if p.get("job")=="Judge"]
     if world["tick_count"]%60==0 and officers and lawyers and judges:
-        thieves=[p for p in people if p.get("underworld_role") and not p.get("case_open")
+        thieves=[p for p in living if p.get("underworld_role") and not p.get("case_open")
                  and int(p.get("crime_cooldown_tick",0))<=world["tick_count"] and int(p.get("age",18))>=16]
         rng.shuffle(thieves)
         for suspect in thieves:
-            victims=[q for q in people if q["id"]!=suspect["id"] and not q.get("case_open")
-                     and q.get("state")!="detained" and float(q.get("money",0))>=50 and nearby_pair(suspect,q,260)]
+            existing_cases=int(conn.execute("SELECT COUNT(*) FROM legal_cases").fetchone()[0])
+            # Keep the first incident in a fresh town simple; later towns can develop rarer serious crimes.
+            offense="Theft" if existing_cases==0 else rng.choices(["Theft","Assault","Murder"],weights=[88,9,3],k=1)[0]
+            victims=[q for q in living if q["id"]!=suspect["id"] and not q.get("case_open")
+                     and q.get("state")!="detained"
+                     and (offense!="Theft" or float(q.get("money",0))>=50)
+                     and nearby_pair(suspect,q,260)]
             if not victims:continue
-            victim=rng.choice(victims);amount=min(float(victim.get("money",0)),float(rng.randint(30,150)))
-            if amount<=0:continue
-            victim["money"]=max(0,float(victim.get("money",0))-amount)
-            suspect["money"]=float(suspect.get("money",0))+amount
+            victim=rng.choice(victims)
+            amount=min(float(victim.get("money",0)),float(rng.randint(30,150))) if offense=="Theft" else 0.0
+            if offense=="Theft" and amount<=0:continue
+            if offense=="Theft":
+                victim["money"]=max(0,float(victim.get("money",0))-amount)
+                suspect["money"]=float(suspect.get("money",0))+amount
+                motive="Possible financial gain. Investigators are checking whether money pressure or opportunity played a part; intent is not yet proven."
+                impact=f"The victim lost ₹{amount:,.0f}. The financial loss is recorded in the case."
+                summary=f"{victim['name']} reported a theft in {victim.get('district','the city')}."
+            elif offense=="Assault":
+                victim["stress"]=min(100,float(victim.get("stress",0))+24)
+                victim["happiness"]=max(0,float(victim.get("happiness",50))-12)
+                add_memory(victim,"I was involved in a frightening confrontation. I am trying to recover and feel safe.",importance=5)
+                motive="A personal dispute is one possible line of inquiry. Investigators have not established a motive."
+                impact="The victim survived and is recovering; stress and wellbeing were affected."
+                summary=f"A reported assault involving {victim['name']} and a suspect occurred in {victim.get('district','the city')}."
+            else:
+                motive="The motive is unknown. Detectives are examining the circumstances and any prior connection between the people involved."
+                impact="The victim died. The death is recorded in the city population and remains under investigation."
+                summary=f"A fatal incident involving {victim['name']} was reported in {victim.get('district','the city')}."
             suspect["case_open"]=victim["case_open"]=True
-            suspect["crime_cooldown_tick"]=world["tick_count"]+240
+            suspect["crime_cooldown_tick"]=world["tick_count"]+(480 if offense=="Murder" else 240)
             officer,lawyer,judge=rng.choice(officers),rng.choice(lawyers),rng.choice(judges)
+            witnesses=[q for q in living if q["id"] not in {suspect["id"],victim["id"]}
+                       and nearby_pair(victim,q,145)][:4]
             cursor=conn.execute(
                 "INSERT INTO legal_cases(created_day,opened_tick,suspect_id,victim_id,officer_id,lawyer_id,judge_id,offense,district,stolen_amount,evidence,investigation_steps,status,next_tick) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (world["day"],world["tick_count"],suspect["id"],victim["id"],officer["id"],lawyer["id"],judge["id"],"Theft",victim.get("district","Central Ward"),amount,rng.randint(12,22),0,"investigating",world["tick_count"]+15)
+                (world["day"],world["tick_count"],suspect["id"],victim["id"],officer["id"],lawyer["id"],judge["id"],offense,victim.get("district","Central Ward"),amount,rng.randint(12,22),0,"investigating",world["tick_count"]+15)
             )
             case_id=int(cursor.lastrowid)
             suspect.setdefault("case_ids",[]).append(case_id);victim.setdefault("case_ids",[]).append(case_id)
             officer.setdefault("case_ids",[]).append(case_id)
+            suspect_context="The suspect was selected for investigation based on their presence and the available lead. An allegation is not proof of guilt."
+            conn.execute(
+                "INSERT INTO case_details(case_id,incident_summary,motive,suspect_context,victim_impact,witness_ids) VALUES(?,?,?,?,?,?)",
+                (case_id,summary,motive,suspect_context,impact,json.dumps([int(q["id"]) for q in witnesses])),
+            )
+            if offense=="Murder":
+                victim["life_status"]="deceased"
+                victim["death_day"]=world["day"]
+                victim["death_case_id"]=case_id
+                victim["death_cause"]="Homicide"
+                victim["state"]="deceased"
+                victim["goal"]="Remembered by the people whose lives I was part of."
+                victim["is_moving"]=False
+                add_memory(victim,"I died in a homicide incident. My case remains under investigation.",importance=5)
+                # The people closest to the victim remember the loss and carry its emotional effect.
+                related_ids=set(int(x) for x in (victim.get("friend_ids") or []) if str(x).isdigit())
+                related_ids.update(int(x) for x in (victim.get("children_ids") or []) if str(x).isdigit())
+                related_ids.update(int(x) for x in (victim.get("parent_ids") or []) if str(x).isdigit())
+                if victim.get("partner_id"):related_ids.add(int(victim["partner_id"]))
+                related_ids.update(int(x) for x in (victim.get("relationships") or {}).keys() if str(x).isdigit())
+                for related_id in related_ids:
+                    loved_one=by_id.get(related_id)
+                    if not loved_one or loved_one.get("life_status","alive")=="deceased":continue
+                    loved_one["happiness"]=max(0,float(loved_one.get("happiness",50))-22)
+                    loved_one["stress"]=min(100,float(loved_one.get("stress",0))+28)
+                    loved_one.setdefault("current_concerns",[]).append(f"Grieving the death of {victim['name']}.")
+                    loved_one["current_concerns"]=loved_one["current_concerns"][-8:]
+                    add_memory(loved_one,f"{victim['name']} died in a homicide case. I am grieving and want answers.",importance=5)
+                    save_person(conn,loved_one)
+            elif offense=="Assault":
+                add_memory(victim,f"I was assaulted in an incident now recorded as case #{case_id}.",importance=5)
+            add_memory(suspect,f"Police opened investigation #{case_id} involving me. I am a suspect, and the outcome is not decided.",importance=4)
             for person in (suspect,victim,officer):save_person(conn,person)
-            add_event_db(conn,"CRIME",f"{suspect['name']} was reported for stealing ₹{amount:,.0f} from {victim['name']} in {victim.get('district','the city')}.")
-            add_event_db(conn,"POLICE",f"Officer {officer['name']} opened investigation #{case_id}.")
+            record_case_event(conn,case_id,"OPENED",f"{offense} investigation opened",f"{summary} Assigned officer: {officer['name']}. Suspect: {suspect['name']}. Victim: {victim['name']}. {len(witnesses)} possible witness(es) are listed. The suspect is not presumed guilty.")
             break
     cases=conn.execute("SELECT * FROM legal_cases WHERE status IN ('investigating','trial') AND next_tick<=? ORDER BY id",(world["tick_count"],)).fetchall()
     for case in cases:
@@ -1233,34 +1341,35 @@ def advance_justice(conn: sqlite3.Connection, people: list[dict[str,Any]]) -> No
             evidence=min(100,int(case["evidence"])+rng.randint(22,34))
             steps=int(case["investigation_steps"])+1
             if steps>=2 and evidence>=50:
-                suspect["detained_until"]=world["day"]+3
-                suspect["state"]="detained";suspect["goal"]="Arrested after police gathered evidence; awaiting a hearing"
+                if suspect.get("life_status","alive")!="deceased":
+                    suspect["detained_until"]=world["day"]+(4 if case["offense"]=="Murder" else 3)
+                    suspect["state"]="detained";suspect["goal"]="Arrested after police gathered evidence; awaiting a hearing"
                 conn.execute("UPDATE legal_cases SET evidence=?,investigation_steps=?,status='trial',next_tick=? WHERE id=?",(evidence,steps,world["tick_count"]+15,case["id"]))
-                add_event_db(conn,"ARREST",f"Officer {officer['name'] if officer else 'Police'} arrested {suspect['name']} after investigation #{case['id']}.")
+                record_case_event(conn,int(case["id"]),"ARREST",f"{suspect['name']} arrested",f"Officer {officer['name'] if officer else 'Police'} arrested {suspect['name']} after {steps} investigation steps. Evidence recorded: {evidence}%. The case has moved to trial.")
             elif steps>=3:
                 suspect["case_open"]=False;victim["case_open"]=False
                 conn.execute("UPDATE legal_cases SET evidence=?,investigation_steps=?,status='closed',outcome='insufficient evidence' WHERE id=?",(evidence,steps,case["id"]))
-                add_event_db(conn,"CASE CLOSED",f"Case #{case['id']} against {suspect['name']} was closed for insufficient evidence.")
+                record_case_event(conn,int(case["id"]),"CLOSED","Case closed for insufficient evidence",f"After {steps} investigation steps, the evidence did not support sending {suspect['name']} to trial. The case was closed without a finding of guilt.")
             else:
                 conn.execute("UPDATE legal_cases SET evidence=?,investigation_steps=?,next_tick=? WHERE id=?",(evidence,steps,world["tick_count"]+15,case["id"]))
-                add_event_db(conn,"INVESTIGATION",f"Officer {officer['name'] if officer else 'Police'} gathered evidence in case #{case['id']}.")
+                record_case_event(conn,int(case["id"]),"EVIDENCE",f"Evidence review {steps} completed",f"Officer {officer['name'] if officer else 'Police'} completed an investigation step. Evidence is now {evidence}%. The next review is scheduled.")
             save_person(conn,suspect);save_person(conn,victim)
         elif case["status"]=="trial":
             evidence=int(case["evidence"])
             if lawyer and rng.random()<.22:evidence=max(0,evidence-rng.randint(8,18))
             convicted=evidence>=55 and rng.random()<.78
             if convicted:
-                sentence=rng.randint(2,6)
+                sentence=rng.randint(30,60) if case["offense"]=="Murder" else rng.randint(2,6)
                 suspect["detained_until"]=world["day"]+sentence
                 suspect["state"]="detained";suspect["goal"]="Serving a sentence after the court found me guilty"
                 suspect.setdefault("criminal_record",[]).append({"case_id":int(case["id"]),"offense":case["offense"],"outcome":"guilty","day":world["day"]})
                 conn.execute("UPDATE legal_cases SET evidence=?,status='convicted',outcome='guilty',sentence_days=? WHERE id=?",(evidence,sentence,case["id"]))
-                add_event_db(conn,"COURT",f"Judge {judge['name'] if judge else 'the court'} convicted {suspect['name']}. Lawyer {lawyer['name'] if lawyer else 'defence counsel'} represented the accused; sentence: {sentence} days.")
+                record_case_event(conn,int(case["id"]),"COURT","Court found the suspect guilty",f"Judge {judge['name'] if judge else 'the court'} convicted {suspect['name']} of {case['offense'].lower()}. Defence counsel: {lawyer['name'] if lawyer else 'not assigned'}. Sentence: {sentence} world days.")
             else:
                 suspect["detained_until"]=0;suspect["state"]="home";suspect["goal"]="Released after the court found insufficient proof"
                 suspect.setdefault("criminal_record",[]).append({"case_id":int(case["id"]),"offense":case["offense"],"outcome":"acquitted","day":world["day"]})
                 conn.execute("UPDATE legal_cases SET evidence=?,status='acquitted',outcome='not proven' WHERE id=?",(evidence,case["id"]))
-                add_event_db(conn,"COURT",f"Judge {judge['name'] if judge else 'the court'} acquitted {suspect['name']} in case #{case['id']}.")
+                record_case_event(conn,int(case["id"]),"COURT","Suspect acquitted",f"Judge {judge['name'] if judge else 'the court'} acquitted {suspect['name']}. The evidence did not establish guilt beyond the court's standard.")
             suspect["case_open"]=False;victim["case_open"]=False
             save_person(conn,suspect);save_person(conn,victim)
 
@@ -1270,15 +1379,16 @@ def society_summary() -> dict[str,int]:
         people=load_people(conn)
         active=conn.execute("SELECT COUNT(*) FROM legal_cases WHERE status IN ('investigating','trial')").fetchone()[0]
         convicted=conn.execute("SELECT COUNT(*) FROM legal_cases WHERE status='convicted'").fetchone()[0]
-    return {"population":len(people),"children":sum(int(p.get("age",18))<18 for p in people),
-        "dating":sum(p.get("marriage_status")=="dating" for p in people)//2,
-        "married":sum(p.get("marriage_status")=="married" for p in people)//2,
-        "police":sum(p.get("job")=="Police officer" for p in people),
-        "lawyers":sum(p.get("job")=="Lawyer" for p in people),
-        "judges":sum(p.get("job")=="Judge" for p in people),
-        "thieves":sum(bool(p.get("underworld_role")) for p in people),
+    living=[p for p in people if p.get("life_status","alive")!="deceased"]
+    deceased=[p for p in people if p.get("life_status","alive")=="deceased"]
+    return {"population":len(living),"deceased":len(deceased),"children":sum(int(p.get("age",18))<18 for p in living),
+        "dating":sum(p.get("marriage_status")=="dating" for p in living)//2,
+        "married":sum(p.get("marriage_status")=="married" for p in living)//2,
+        "police":sum(p.get("job")=="Police officer" for p in living),
+        "lawyers":sum(p.get("job")=="Lawyer" for p in living),
+        "judges":sum(p.get("job")=="Judge" for p in living),
+        "thieves":sum(bool(p.get("underworld_role")) for p in living),
         "active_cases":int(active),"convictions":int(convicted)}
-
 
 def advance_world() -> list[int]:
     """Advance movement and needs frequently; schedule AI on its own slower cadence."""
@@ -1297,6 +1407,9 @@ def advance_world() -> list[int]:
         if year_boundary:
             advance_life_year(conn,people)
         for p in people:
+            if p.get("life_status","alive")=="deceased":
+                p["is_moving"]=False
+                continue
             if hour_changed or not p.get("state"):
                 routine(p)
             advance_resident_movement(p)
@@ -1318,10 +1431,11 @@ def advance_world() -> list[int]:
 
         advance_justice(conn,people)
         selected: list[int] = []
-        if world["tick_count"] % AI_INTERVAL_TICKS == 0:
-            start = world["ai_cursor"] % len(people)
-            selected = [people[(start + i) % len(people)]["id"] for i in range(min(AI_DECISIONS_PER_TICK, len(people)))]
-            world["ai_cursor"] = (start + len(selected)) % len(people)
+        living = [p for p in people if p.get("life_status","alive")!="deceased"]
+        if world["tick_count"] % AI_INTERVAL_TICKS == 0 and living:
+            start = world["ai_cursor"] % len(living)
+            selected = [living[(start + i) % len(living)]["id"] for i in range(min(AI_DECISIONS_PER_TICK, len(living)))]
+            world["ai_cursor"] = (start + len(selected)) % len(living)
         store_meta(conn)
         conn.commit()
     return selected
@@ -1413,11 +1527,13 @@ async def get_state():
     with connect_db() as conn:
         people = load_people(conn)
     partner_names = {p["id"]: p["name"] for p in people}
-    count = len(people)
-    working = sum(p["state"] == "work" for p in people)
+    living = [p for p in people if p.get("life_status","alive")!="deceased"]
+    deceased = len(people)-len(living)
+    count = len(living)
+    working = sum(p["state"] == "work" for p in living)
     open_cases = sum(bool(p.get("case_open")) for p in people)
-    average = lambda key: round(sum(float(p.get(key, 0)) for p in people) / max(1, count))
-    memory_count = sum(bool(p.get("memories")) for p in people)
+    average = lambda key: round(sum(float(p.get(key, 0)) for p in living) / max(1, count))
+    memory_count = sum(bool(p.get("memories")) for p in living)
     return {
         "day": world["day"], "clock": clock_text(), "running": world["running"], "speed": world["speed"],
         "ai": {"enabled": ai_is_enabled(), "provider": "ollama-local", "model": OLLAMA_MODEL,
@@ -1425,7 +1541,7 @@ async def get_state():
                "decisions_per_tick": AI_DECISIONS_PER_TICK,
                "turn_interval_seconds": TICK_SECONDS * AI_INTERVAL_TICKS,
                "last_error": world.get("last_ai_error")},
-        "metrics": {"population": count, "happiness": average("happiness"), "working": working,
+        "metrics": {"population": count, "deceased": deceased, "happiness": average("happiness"), "working": working,
                     "open_cases": open_cases, "trust": average("trust"), "ai_decisions": world["ai_decisions"],
                     "residents_with_memories": memory_count},
         "residents": [public_person(p, partner_names) for p in people],
