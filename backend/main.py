@@ -61,7 +61,6 @@ world_lock = asyncio.Lock()
 model_request_semaphore = asyncio.Semaphore(AI_CONCURRENCY)
 background_tasks: set[asyncio.Task] = set()
 pending_agent_turns: set[int] = set()
-in_flight_model_requests: set[int] = set()
 social_conversation_running = False
 world: dict[str, Any] = {"day": 1, "minute": 420, "running": True, "speed": 1, "tick_count": 0, "ai_cursor": 0, "ai_decisions": 0, "life_year": 1, "last_ai_error": None, "model_available": False, "provider_checked_at": 0.0}
 worker_task: asyncio.Task | None = None
@@ -117,7 +116,20 @@ def db_init() -> None:
             headline TEXT NOT NULL, detail TEXT NOT NULL
         )""")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_case_timeline_case ON case_timeline(case_id,id)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS model_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL, sent_at TEXT, finished_at TEXT,
+            request_kind TEXT NOT NULL, resident_id INTEGER, resident_name TEXT,
+            model TEXT NOT NULL, status TEXT NOT NULL,
+            queue_ms INTEGER, inference_ms INTEGER, http_status INTEGER,
+            prompt_tokens INTEGER, generated_tokens INTEGER, done_reason TEXT, error TEXT
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_model_requests_status ON model_requests(status,id DESC)")
         conn.execute("CREATE TABLE IF NOT EXISTS world_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute(
+            "UPDATE model_requests SET status='failed',finished_at=?,error=COALESCE(error,?) WHERE status IN ('queued','running')",
+            (datetime.now(timezone.utc).isoformat(),"ORBIT restarted before this request finished; it was not resumed."),
+        )
         conn.commit()
     with connect_db() as conn:
         count = conn.execute("SELECT COUNT(*) FROM residents").fetchone()[0]
@@ -396,6 +408,41 @@ def add_agent_log(category: str, status: str, message: str, *, resident_id: int 
         pass
 
 
+def create_model_request(request_kind: str, resident_id: int | None, resident_name: str | None) -> int:
+    created_at=datetime.now(timezone.utc).isoformat()
+    with connect_db() as conn:
+        cursor=conn.execute(
+            "INSERT INTO model_requests(created_at,request_kind,resident_id,resident_name,model,status) VALUES(?,?,?,?,?,'queued')",
+            (created_at,request_kind[:40],resident_id,(resident_name or "")[:80] or None,OLLAMA_MODEL),
+        )
+        conn.commit()
+        return int(cursor.lastrowid)
+
+
+def mark_model_request_sent(request_id: int, queue_ms: int) -> None:
+    with connect_db() as conn:
+        conn.execute(
+            "UPDATE model_requests SET status='running',sent_at=?,queue_ms=? WHERE id=?",
+            (datetime.now(timezone.utc).isoformat(),max(0,int(queue_ms)),request_id),
+        )
+        conn.commit()
+
+
+def finish_model_request(
+    request_id: int, status: str, inference_ms: int, *,
+    http_status: int | None = None, prompt_tokens: int | None = None,
+    generated_tokens: int | None = None, done_reason: str | None = None,
+    error: str | None = None,
+) -> None:
+    with connect_db() as conn:
+        conn.execute(
+            "UPDATE model_requests SET status=?,finished_at=?,inference_ms=?,http_status=?,prompt_tokens=?,generated_tokens=?,done_reason=?,error=? WHERE id=?",
+            (status,datetime.now(timezone.utc).isoformat(),max(0,int(inference_ms)),http_status,
+             prompt_tokens,generated_tokens,(done_reason or "")[:80] or None,(error or "")[:500] or None,request_id),
+        )
+        conn.commit()
+
+
 def load_people(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return [json.loads(row["data"]) for row in conn.execute("SELECT data FROM residents ORDER BY id").fetchall()]
 
@@ -577,8 +624,16 @@ async def generate_model_text(
     json_mode: bool = False,
     max_output_tokens: int = 256,
     temperature: float | None = None,
+    request_kind: str = "model",
+    resident_id: int | None = None,
+    resident_name: str | None = None,
 ) -> str:
-    """Generate a response from the locally running Ollama model."""
+    """Send one tracked request to local Ollama and record its complete lifecycle."""
+    request_id=create_model_request(request_kind,resident_id,resident_name)
+    queued_at=time.perf_counter()
+    sent_at: float | None=None
+    http_status: int | None=None
+    data: dict[str,Any]={}
     payload: dict[str, Any] = {
         "model": OLLAMA_MODEL,
         "messages": [
@@ -594,28 +649,43 @@ async def generate_model_text(
         payload["format"] = "json"
     try:
         async with model_request_semaphore:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=5.0)) as session:
+            sent_at=time.perf_counter()
+            mark_model_request_sent(request_id,int((sent_at-queued_at)*1000))
+            async with httpx.AsyncClient(timeout=httpx.Timeout(240.0, connect=5.0)) as session:
                 response = await session.post(f"{OLLAMA_BASE_URL}/api/chat", json=payload)
+                http_status=response.status_code
                 response.raise_for_status()
                 data = response.json()
+        message = data.get("message") or {}
+        content = message.get("content") or ""
+        if not isinstance(content, str) or not content.strip():
+            done_reason = data.get("done_reason") or "unknown"
+            eval_count = data.get("eval_count")
+            thinking_words = len(str(message.get("thinking") or "").split())
+            diagnostic = f" Ollama finish reason: {done_reason}."
+            if eval_count is not None:
+                diagnostic += f" Generated tokens: {eval_count}."
+            if thinking_words:
+                diagnostic += f" Separate thinking trace returned ({thinking_words} words) but no final answer."
+            raise RuntimeError("Ollama returned no final response." + diagnostic)
+        inference_ms=int((time.perf_counter()-(sent_at or queued_at))*1000)
+        finish_model_request(
+            request_id,"completed",inference_ms,http_status=http_status,
+            prompt_tokens=data.get("prompt_eval_count"),generated_tokens=data.get("eval_count"),
+            done_reason=data.get("done_reason"),
+        )
+        return content.strip()
     except httpx.ConnectError as exc:
-        raise RuntimeError("Cannot connect to Ollama. Start the Ollama app and make sure it is running.") from exc
+        error="Cannot connect to Ollama. Start the Ollama app and make sure it is running."
+        finish_model_request(request_id,"failed",int((time.perf_counter()-(sent_at or queued_at))*1000),http_status=http_status,error=error)
+        raise RuntimeError(error) from exc
     except httpx.HTTPStatusError as exc:
-        raise RuntimeError(f"Ollama returned HTTP {exc.response.status_code}: {exc.response.text[:220]}") from exc
-    message = data.get("message") or {}
-    content = message.get("content") or ""
-    if not isinstance(content, str) or not content.strip():
-        # Keep diagnostics, never expose the model's private thinking text.
-        done_reason = data.get("done_reason") or "unknown"
-        eval_count = data.get("eval_count")
-        thinking_words = len(str(message.get("thinking") or "").split())
-        diagnostic = f" Ollama finish reason: {done_reason}."
-        if eval_count is not None:
-            diagnostic += f" Generated tokens: {eval_count}."
-        if thinking_words:
-            diagnostic += f" Separate thinking trace returned ({thinking_words} words) but no final answer."
-        raise RuntimeError("Ollama returned no final response." + diagnostic)
-    return content.strip()
+        error=f"Ollama returned HTTP {exc.response.status_code}: {exc.response.text[:220]}"
+        finish_model_request(request_id,"failed",int((time.perf_counter()-(sent_at or queued_at))*1000),http_status=exc.response.status_code,error=error)
+        raise RuntimeError(error) from exc
+    except Exception as exc:
+        finish_model_request(request_id,"failed",int((time.perf_counter()-(sent_at or queued_at))*1000),http_status=http_status,error=str(exc)[:500])
+        raise
 
 
 def parse_json_object(output: str) -> dict[str, Any]:
@@ -755,6 +825,9 @@ async def call_resident_brain(p: dict[str, Any], people: list[dict[str, Any]]) -
         decision_schema_prompt(p, nearby, people),
         json_mode=True,
         max_output_tokens=350,
+        request_kind="resident_decision",
+        resident_id=int(p["id"]),
+        resident_name=p.get("name"),
     )
     return normalize_decision(output)
 
@@ -765,15 +838,12 @@ async def execute_agent_turn(person_id: int) -> bool:
     original=next((person for person in snapshot if int(person["id"])==int(person_id)),None)
     if not original or original.get("life_status","alive")=="deceased":return False
     add_agent_log("MODEL","REQUEST",f"{original['name']} is considering their next move.",resident_id=original["id"],resident_name=original["name"])
-    in_flight_model_requests.add(int(person_id))
     try:
         decision=await call_resident_brain(original,snapshot)
     except Exception as exc:
         world["last_ai_error"]=str(exc)[:240]
         add_agent_log("MODEL","ERROR",f"Decision for {original['name']} failed: {str(exc)[:300]}",resident_id=original["id"],resident_name=original["name"])
         return False
-    finally:
-        in_flight_model_requests.discard(int(person_id))
 
     # Ollama may take seconds. Never write back the old movement/needs snapshot it saw.
     # Wait only for the short state-application section, not for model inference.
@@ -1057,6 +1127,9 @@ async def create_autonomous_conversation(person_a_id: int, person_b_id: int) -> 
             json_mode=True,
             max_output_tokens=520,
             temperature=0.72,
+            request_kind="social_conversation",
+            resident_id=int(initiator["id"]),
+            resident_name=initiator.get("name"),
         )
         exchange = normalize_social_exchange(raw, a, b)
     except Exception as exc:
@@ -1526,6 +1599,27 @@ async def health():
     }
 
 
+@app.post("/api/ollama-test")
+async def ollama_test():
+    if not await refresh_ollama_status():
+        raise HTTPException(503,world.get("last_ai_error") or "Ollama model is unavailable.")
+    started=time.perf_counter()
+    try:
+        reply=await generate_model_text(
+            "You are checking a local inference connection. Reply with exactly ORBIT_OK and nothing else.",
+            "Reply with exactly ORBIT_OK.",
+            max_output_tokens=12,
+            temperature=0.0,
+            request_kind="manual_probe",
+        )
+    except Exception as exc:
+        add_agent_log("MODEL","ERROR",f"Manual Ollama test failed: {str(exc)[:300]}")
+        raise HTTPException(502,f"Local Ollama request failed: {str(exc)[:300]}") from exc
+    elapsed=int((time.perf_counter()-started)*1000)
+    add_agent_log("OLLAMA","ONLINE",f"Manual inference test received a response in {elapsed} ms.")
+    return {"ok":True,"model":OLLAMA_MODEL,"elapsed_ms":elapsed,"reply":reply}
+
+
 @app.get("/api/state")
 async def get_state():
     with connect_db() as conn:
@@ -1581,16 +1675,22 @@ async def get_agent_logs(limit: int = 150, category: str | None = None):
         ).fetchone()[0]
         totals = conn.execute(
             "SELECT COUNT(*) AS total, "
-            "SUM(CASE WHEN category='MODEL' AND status='REQUEST' THEN 1 ELSE 0 END) AS requests, "
             "SUM(CASE WHEN category='DECISION' AND status='SUCCESS' THEN 1 ELSE 0 END) AS decisions, "
             "SUM(CASE WHEN category='CHAT' THEN 1 ELSE 0 END) AS chats, "
-            "SUM(CASE WHEN status='ERROR' THEN 1 ELSE 0 END) AS errors, "
-            "SUM(CASE WHEN category='MODEL' AND status='ERROR' THEN 1 ELSE 0 END) AS model_errors "
+            "SUM(CASE WHEN status='ERROR' THEN 1 ELSE 0 END) AS errors "
             "FROM agent_logs"
         ).fetchone()
         latest_error=conn.execute(
             "SELECT created_at,message FROM agent_logs WHERE category='MODEL' AND status='ERROR' ORDER BY id DESC LIMIT 1"
         ).fetchone()
+        request_counts={row["status"]:int(row["count"]) for row in conn.execute(
+            "SELECT status,COUNT(*) AS count FROM model_requests GROUP BY status"
+        ).fetchall()}
+        request_rows=[dict(row) for row in conn.execute(
+            "SELECT id,created_at,sent_at,finished_at,request_kind,resident_id,resident_name,model,status,queue_ms,inference_ms,http_status,prompt_tokens,generated_tokens,done_reason,error "
+            "FROM model_requests ORDER BY id DESC LIMIT 35"
+        ).fetchall()]
+        model_total=int(conn.execute("SELECT COUNT(*) FROM model_requests").fetchone()[0])
         conversation_count=conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
     items = [dict(row) for row in rows]
     for item in items:
@@ -1605,16 +1705,20 @@ async def get_agent_logs(limit: int = 150, category: str | None = None):
         })
     items.sort(key=lambda item:item["created_at"],reverse=True)
     items=items[:limit]
-    requests=int(totals["requests"] or 0)
-    decisions=int(totals["decisions"] or 0)
-    model_errors=int(totals["model_errors"] or 0)
-    unresolved=max(0,requests-decisions-model_errors)
     return {
         "items":items,
-        "summary":{**{key:int(totals[key] or 0) for key in ("total","requests","decisions","chats","errors","model_errors")},
-                   "total":int(totals["total"] or 0)+int(city_total),
-                   "active_model_requests":len(in_flight_model_requests),
-                   "unresolved_model_requests":unresolved},
+        "summary":{
+            "total":int(totals["total"] or 0)+int(city_total),
+            "requests":model_total,
+            "decisions":int(totals["decisions"] or 0),
+            "chats":int(totals["chats"] or 0),
+            "errors":int(totals["errors"] or 0),
+            "queued":request_counts.get("queued",0),
+            "running":request_counts.get("running",0),
+            "completed":request_counts.get("completed",0),
+            "failed":request_counts.get("failed",0),
+        },
+        "request_pipeline":request_rows,
         "model":OLLAMA_MODEL,"enabled":ai_is_enabled(),"detail":world.get("last_ai_error"),
         "last_model_error":dict(latest_error) if latest_error else None,
         "ai_decisions":world["ai_decisions"],"tick_count":world["tick_count"],
@@ -1728,6 +1832,9 @@ async def interact(person_id: int, payload: InteractRequest):
                 "message_from_observer": payload.message,
             }, ensure_ascii=False),
             max_output_tokens=160,
+            request_kind="observer_chat",
+            resident_id=int(p["id"]),
+            resident_name=p.get("name"),
         )
     except Exception as exc:
         add_agent_log("CHAT", "ERROR", f"Conversation with {p['name']} failed: {str(exc)[:300]}", resident_id=p["id"], resident_name=p["name"])
