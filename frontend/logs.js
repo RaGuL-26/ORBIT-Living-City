@@ -1,25 +1,28 @@
 (() => {
 "use strict";
 const $=(id)=>document.getElementById(id);
-const state={live:true,timer:null,items:[],summary:{},caseCache:{}};
+const state={live:true,timer:null,items:[],summary:{},caseCache:{},requestPipeline:[]};
 function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 function timeLabel(v){const d=new Date(v);return Number.isNaN(d.getTime())?"—":d.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit"});}
 function statusLabel(v){return String(v||"unknown").replaceAll("_"," ").toUpperCase();}
 async function refresh(){try{
  const r=await fetch("/api/logs?limit=250",{cache:"no-store"}),data=await r.json();if(!r.ok)throw new Error(data.detail||"Unable to load logs");
- state.items=data.items||[];state.summary=data.summary||{};
+ state.items=data.items||[];state.summary=data.summary||{};state.requestPipeline=data.request_pipeline||[];
  $("modelPanel").classList.toggle("online",!!data.enabled);
  $("modelStatus").textContent=data.enabled?"Local Ollama model is online":"Local Ollama model is offline";
- const open=Number(state.summary.unresolved_model_requests||0),active=Number(state.summary.active_model_requests||0),error=data.last_model_error;
- $("modelDetail").textContent=data.enabled?(active+" request(s) running now · "+open+" request(s) without a recorded result"+(error?" · latest error: "+String(error.message||"").slice(0,150):"")):(data.detail||"Start Ollama and check the configured model.");
+ const queued=Number(state.summary.queued||0),running=Number(state.summary.running||0);
+ const error=data.last_model_error;
+ $("modelDetail").textContent=data.enabled
+  ? (running+" request(s) actually sent to Ollama · "+queued+" waiting for the model · "+Number(state.summary.completed||0)+" completed · "+Number(state.summary.failed||0)+" failed"+(error?" · Latest failure: "+String(error.message||"").slice(0,120):""))
+  : (data.detail||"Start Ollama and check the configured model.");
  $("modelName").textContent="OLLAMA · "+(data.model||"—");
  $("totalLogs").textContent=(state.summary.total||0).toLocaleString();
  $("modelRequests").textContent=(state.summary.requests||0).toLocaleString();
  $("residentDecisions").textContent=(state.summary.decisions||0).toLocaleString();
  $("observerChats").textContent=(state.summary.chats||0).toLocaleString();
  $("logErrors").textContent=(state.summary.errors||0).toLocaleString();
- $("openRequests").textContent=open.toLocaleString();
- $("activeRequests").textContent=active.toLocaleString();
+ $("openRequests").textContent=(state.summary.queued||0).toLocaleString();
+ $("activeRequests").textContent=(state.summary.running||0).toLocaleString();
  $("logsClock").textContent="WORLD TICKS · "+(data.tick_count||0).toLocaleString();
  $("feedStatus").textContent=(state.live?"LIVE · UPDATED ":"PAUSED · LAST UPDATED ")+new Date().toLocaleTimeString();
  render();
@@ -35,20 +38,28 @@ function render(){const q=$("logSearch").value.trim().toLowerCase(),c=$("logFilt
   const who=x.resident_name?'<div class="log-resident">RESIDENT #'+String(x.resident_id||"").padStart(4,"0")+' · '+esc(x.resident_name)+'</div>':"";
   const detail=x.detail?'<div class="log-detail">'+esc(x.detail)+'</div>':"";
   const caseId=Number(x.case_id)||0;
-  const linkAttrs=caseId?' role="button" tabindex="0" data-case-id="'+caseId+'" aria-label="Open case file '+caseId+'"':"";
-  const hint=caseId?'<span class="case-open-hint">OPEN CASE FILE ↗</span>':"";
-  return '<article class="log-entry'+(caseId?' log-case-link':'')+'"'+linkAttrs+'><time class="log-time">'+esc(timeLabel(x.created_at))+'</time><div class="log-label"><span class="log-category">'+esc(x.category)+'</span><span class="log-status '+esc(String(x.status||"").toLowerCase())+'">'+esc(x.status)+'</span></div><div class="log-main">'+who+'<div class="log-message">'+esc(x.message)+'</div>'+detail+hint+'</div></article>';
+  const action=caseId?'<button type="button" class="case-open-button" data-open-case="'+caseId+'">OPEN FULL CASE FILE ↗</button>':"";
+  return '<article class="log-entry'+(caseId?' log-case-link':'')+'"><time class="log-time">'+esc(timeLabel(x.created_at))+'</time><div class="log-label"><span class="log-category">'+esc(x.category)+'</span><span class="log-status '+esc(String(x.status||"").toLowerCase())+'">'+esc(x.status)+'</span></div><div class="log-main">'+who+'<div class="log-message">'+esc(x.message)+'</div>'+detail+action+'</div></article>';
  }).join(""):'<div class="logs-empty">No records match this filter yet. Keep the live feed running while the simulation works.</div>';
+ $("logFeed").querySelectorAll("[data-open-case]").forEach(button=>{
+  button.addEventListener("click",event=>{
+   event.preventDefault();event.stopPropagation();
+   const caseId=Number(button.dataset.openCase);
+   if(Number.isInteger(caseId)&&caseId>0)openCase(caseId);
+  });
+ });
+ renderRequestPipeline();
 }
 async function openCase(caseId){
  $("caseModal").hidden=false;$("caseNumber").textContent="CASE #"+caseId;
  $("caseContent").innerHTML='<div class="case-loading">Opening the investigation record…</div>';
- if(state.caseCache[caseId]){renderCase(state.caseCache[caseId]);return;}
  try{
-  const r=await fetch("/api/cases/"+caseId,{cache:"no-store"}),data=await r.json();
-  if(!r.ok)throw new Error(data.detail||"Unable to load case");
+  const r=await fetch("/api/cases/"+caseId,{cache:"no-store"});
+  const data=await r.json().catch(()=>({detail:"The server returned an unreadable case record."}));
+  if(!r.ok)throw new Error(data.detail||"Unable to load case (HTTP "+r.status+")");
+  if(!data.case||Number(data.case.id)!==Number(caseId))throw new Error("The server did not return this case file.");
   state.caseCache[caseId]=data;renderCase(data);
- }catch(error){$("caseContent").innerHTML='<div class="case-loading case-error">Could not load this case file: '+esc(error.message)+'</div>';}
+ }catch(error){$("caseContent").innerHTML='<div class="case-loading case-error">Could not load case #'+esc(caseId)+': '+esc(error.message)+'</div>';}
 }
 function personCard(label,p){
  if(!p)return '<section class="case-person"><small>'+esc(label)+'</small><b>Not assigned</b></section>';
@@ -71,11 +82,37 @@ function renderCase(data){
  '<div class="case-section-title">WITNESSES</div><div class="case-witnesses">'+witnessHtml+'</div>'+
  '<div class="case-section-title">CASE TIMELINE</div><div class="case-timeline">'+timelineHtml+'</div>';
 }
+function renderRequestPipeline(){
+ const root=$("requestPipeline");if(!root)return;
+ const rows=state.requestPipeline||[];
+ root.innerHTML=rows.length?rows.map(item=>{
+  const elapsed=item.inference_ms!==null&&item.inference_ms!==undefined
+   ? item.inference_ms+" ms"
+   : item.status==="running"&&item.sent_at
+    ? Math.max(0,Date.now()-Date.parse(item.sent_at))+" ms"
+    : item.status==="queued"?"WAITING":"—";
+  const who=item.resident_name?esc(item.resident_name)+" · #"+esc(item.resident_id):esc(item.request_kind||"request");
+  const error=item.error?'<p class="request-error">'+esc(item.error)+'</p>':"";
+  return '<article class="request-row"><div class="request-row-main"><b>#'+esc(item.id)+' · '+who+'</b><small>'+esc(item.model)+' · '+esc(String(item.request_kind||"request").replaceAll("_"," "))+'</small>'+error+'</div><span class="request-state '+esc(item.status)+'">'+esc(String(item.status).toUpperCase())+'</span><span class="request-duration">'+esc(elapsed)+'</span></article>';
+ }).join(""):'<div class="logs-empty">No Ollama requests have been recorded in this save yet.</div>';
+}
+async function testOllama(){
+ const button=$("testOllama"),output=$("probeResult");
+ button.disabled=true;button.textContent="SENDING TEST…";
+ output.textContent="Waiting for a real response from Ollama /api/chat…";
+ try{
+  const r=await fetch("/api/ollama-test",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+  const data=await r.json().catch(()=>({detail:"Unreadable response from ORBIT backend."}));
+  if(!r.ok)throw new Error(data.detail||"Ollama test failed (HTTP "+r.status+")");
+  output.textContent="SUCCESS · "+data.model+" replied in "+data.elapsed_ms+" ms · "+data.reply;
+  await refresh();
+ }catch(error){output.textContent="FAILED · "+error.message;await refresh();}
+ finally{button.disabled=false;button.textContent="TEST LOCAL OLLAMA";}
+}
 function closeCase(){$("caseModal").hidden=true;}
 $("liveToggle").addEventListener("click",()=>{state.live=!state.live;$("liveToggle").classList.toggle("active",state.live);$("liveToggle").textContent=state.live?"● Live updates ON":"Ⅱ Live updates PAUSED";if(state.timer){clearInterval(state.timer);state.timer=null;}if(state.live){refresh();state.timer=setInterval(refresh,1800);}});
 $("logSearch").addEventListener("input",render);$("logFilter").addEventListener("change",render);
-$("logFeed").addEventListener("click",event=>{const row=event.target.closest("[data-case-id]");if(row)openCase(Number(row.dataset.caseId));});
-$("logFeed").addEventListener("keydown",event=>{const row=event.target.closest("[data-case-id]");if(row&&(event.key==="Enter"||event.key===" ")){event.preventDefault();openCase(Number(row.dataset.caseId));}});
+$("testOllama").addEventListener("click",testOllama);
 $("closeCase").addEventListener("click",closeCase);
 $("caseModal").addEventListener("click",event=>{if(event.target.matches("[data-close-case]"))closeCase();});
 document.addEventListener("keydown",event=>{if(event.key==="Escape"&&!$("caseModal").hidden)closeCase();});
