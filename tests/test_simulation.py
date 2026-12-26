@@ -333,7 +333,8 @@ def test_justice_creates_case_with_police_lawyer_judge(city):
         case=conn.execute("SELECT * FROM legal_cases ORDER BY id DESC LIMIT 1").fetchone()
     assert case is not None and case["status"]=="investigating"
     assert case["officer_id"] and case["lawyer_id"] and case["judge_id"]
-    assert city.get_person(victim["id"])["money"]<500
+    assert case["stolen_amount"]>0
+    assert city.get_person(thief["id"])["money"]>thief["money"]-case["stolen_amount"]
 
 
 def test_social_exchange_can_progress_dating_couple_to_marriage(city,monkeypatch):

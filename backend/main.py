@@ -871,9 +871,32 @@ async def create_autonomous_conversation(person_a_id: int, person_b_id: int) -> 
         person["conversation_count"] = int(person.get("conversation_count", 0)) + 1
         person["last_conversation_topic"] = exchange["topic"]
         person["last_conversation_outcome"] = exchange["outcome"]
+    romance_event=None
+    a_rel=a.setdefault("relationships",{}).setdefault(str(b["id"]),{"label":"acquaintance","trust":40,"history":[]})
+    b_rel=b.setdefault("relationships",{}).setdefault(str(a["id"]),{"label":"acquaintance","trust":40,"history":[]})
+    if a.get("partner_id")==b["id"] and b.get("partner_id")==a["id"] and a.get("marriage_status")=="dating":
+        score=min(100,int(a.get("relationship_score",55))+max(0,exchange["a_trust_delta"])+max(0,exchange["b_trust_delta"])+1)
+        a["relationship_score"]=b["relationship_score"]=score
+        if score>=82 and rng.random()<.10:
+            a["marriage_status"]=b["marriage_status"]="married"
+            a["marriage_day"]=b["marriage_day"]=world["day"]
+            a_rel["label"]=b_rel["label"]="spouse"
+            romance_event=f"{a['name']} and {b['name']} got married after their relationship grew stronger."
+    elif not a.get("partner_id") and not b.get("partner_id") and int(a.get("age",18))>=18 and int(b.get("age",18))>=18:
+        if int(a_rel.get("trust",0))>=62 and int(b_rel.get("trust",0))>=62 and rng.random()<.08:
+            a["partner_id"]=int(b["id"]);b["partner_id"]=int(a["id"])
+            a["marriage_status"]=b["marriage_status"]="dating"
+            score=min(75,(int(a_rel["trust"])+int(b_rel["trust"]))//2)
+            a["relationship_score"]=b["relationship_score"]=score
+            preference="open" if rng.random()<.3 else "not_now"
+            a["family_plan"]=b["family_plan"]=preference
+            a_rel["label"]=b_rel["label"]="dating"
+            romance_event=f"{a['name']} and {b['name']} started dating after getting to know each other."
     with connect_db() as conn:
         for person in (a, b):
             save_person(conn, person)
+        if romance_event:
+            add_event_db(conn,"MARRIAGE" if "got married" in romance_event else "ROMANCE",romance_event)
         conn.execute(
             "INSERT INTO conversations(created_at,world_day,world_time,district,initiator_id,other_id,topic,tone,transcript,outcome) VALUES(?,?,?,?,?,?,?,?,?,?)",
             (datetime.now(timezone.utc).isoformat(), world["day"], clock_text(), a.get("district", "City"), initiator["id"], other["id"],
@@ -958,15 +981,16 @@ def advance_life_year(conn: sqlite3.Connection, people: list[dict[str,Any]]) -> 
     world["life_year"]=int(world.get("life_year",1))+1
     by_id={int(p["id"]):p for p in people}
     births=0
-    for p in list(people):
+    pending_births=[]
+    original_people=list(people)
+    for p in original_people:
         due=p.get("pregnant_until_year")
         if due and int(due)<=world["life_year"]:
             partner=by_id.get(int(p.get("pregnancy_partner_id") or -1))
             if partner:
-                child=create_child(conn,p,partner)
-                people.append(child);by_id[int(child["id"])]=child;births+=1
+                pending_births.append((p,partner))
             p["pregnant_until_year"]=None;p["pregnancy_partner_id"]=None
-    for p in people:
+    for p in original_people:
         p["age"]=int(p.get("age",0))+1
         p["life_stage"]=life_stage_for_age(p["age"])
         if p["age"]>=5 and p.get("job")=="Child":
@@ -977,6 +1001,9 @@ def advance_life_year(conn: sqlite3.Connection, people: list[dict[str,Any]]) -> 
         elif p["age"]>=65 and p.get("job") not in {"Police officer","Lawyer","Judge","Retired"}:
             p["job"]="Retired";p["goal"]="Enjoying retirement and spending time with family"
         save_person(conn,p)
+    for parent,partner in pending_births:
+        child=create_child(conn,parent,partner)
+        people.append(child);by_id[int(child["id"])]=child;births+=1
     for p in people:
         partner=by_id.get(int(p.get("partner_id") or -1))
         if not partner or int(p["id"])>=int(partner["id"]):continue
