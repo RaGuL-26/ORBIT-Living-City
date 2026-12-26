@@ -30,7 +30,7 @@ function renderWorld(world){
  const ai=world.ai||{},connected=!!ai.enabled;
  $("aiStatus").classList.toggle("connected",connected);
  $("aiStatusTitle").textContent=connected?"AI minds online":"AI brain disconnected";
- $("aiStatusSub").textContent=connected?(ai.model+" · "+(ai.decisions_per_tick||1)+" minds per cycle"):"Add OPENAI_API_KEY on the server";
+ $("aiStatusSub").textContent=connected?("OLLAMA LOCAL · "+ai.model+" · "+(ai.decisions_per_tick||1)+" minds per cycle"):(ai.detail||"Start Ollama and install the local model");
  $("railDot").style.background=connected?"#81ddc7":"#d79a69";
  $("railAi").textContent=connected?"AI ONLINE":"AI OFF";
  $("modelName").textContent="MODEL · "+(connected?ai.model:"NOT CONNECTED");
@@ -42,7 +42,7 @@ function renderWorld(world){
  $("pauseBtn").textContent=world.running?"Ⅱ Pause":"▶ Resume";
  const walkingNow=world.residents.filter(p=>p.is_moving).length;
  $("mapLiveText").textContent=world.running?("WORLD LIVE · "+walkingNow+" RESIDENTS MOVING"):"WORLD SIMULATION PAUSED";
- $("connectionStatus").textContent="SERVER CONNECTED · "+(connected?"AI READY":"AI NOT CONFIGURED");
+ $("connectionStatus").textContent="SERVER CONNECTED · "+(connected?"OLLAMA READY":"OLLAMA NOT READY");
  $("directoryCount").textContent=world.residents.length;
  renderMap();renderDistricts();renderDirectory();renderTimeline();renderResident();
 }
@@ -181,7 +181,7 @@ $("chatModal").addEventListener("click",e=>{if(e.target===$("chatModal"))$("chat
 $("chatForm").addEventListener("submit",sendChat);
 $("peopleNav").onclick=()=>{$("directory").scrollIntoView({behavior:"smooth",block:"center"});};
 $("eventsNav").onclick=()=>{$("timeline").scrollIntoView({behavior:"smooth",block:"center"});};
-$("settingsBtn").onclick=()=>toast("Server settings: configure OPENAI_API_KEY in your backend environment, never in this browser.");
+$("settingsBtn").onclick=()=>toast("Server settings: configure Ollama in your backend environment, never in this browser.");
 canvas.addEventListener("click",e=>{
  if(!state.world)return;const rect=canvas.getBoundingClientRect();const px=(e.clientX-rect.left)*1200/rect.width,py=(e.clientY-rect.top)*760/rect.height;
  let nearest=24,match=null;

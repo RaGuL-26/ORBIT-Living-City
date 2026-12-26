@@ -1,76 +1,108 @@
 # ORBIT — Living City
 
-ORBIT is a persistent town simulation prototype with individual resident minds. The frontend is a live city dashboard; the backend stores residents, relationships, events, memories and world state in SQLite. When an OpenAI API key is configured, residents receive individual model-driven decision turns through the OpenAI Responses API.
+ORBIT is a local-first living town simulator with 250 residents, animated characters, individual AI turns, memories, relationships and a persistent SQLite world.
 
-## The important difference in v0.2
+## AI runs locally with Ollama — no OpenAI API key
 
-The first prototype used browser-side random rules. This version moves simulation state to a Python server and adds a real model integration. The map uses animated 2D canvas characters (not 3D meshes):
+ORBIT uses **Ollama only**. It does not use the OpenAI API, does not require an OpenAI API key, and makes no paid OpenAI requests.
 
-- **Individual agent turns:** each resident gets a separate model request with their own profile, needs, current situation, relationship notes and recent memories.
-- **Persistent memory:** each resident has a bounded personal memory log saved to SQLite.
-- **Relationships:** model decisions can create or change relationship records, which affect later context.
-- **Consequences:** decisions can affect needs, money, relationship trust, state and the city event timeline.
-- **Resident conversations:** use “Talk to them” to send a message to one resident's individual character prompt.
-- **Live simulation:** the server advances world time and schedules residents in a rotating queue.
-- **Animated resident avatars:** small shaded, round-faced characters with varied hair, face and clothing colours, breathing/blinking idle motion, tiny walking cycles and smooth interpolation when a resident changes location.
-- **Spread-out neighbourhoods:** homes are distributed across the eight districts; existing v0.2 databases are migrated once so the city is not clustered into one corner.
-- **Game-like interface:** city map, resident dossier, searchable directory, event timeline, AI status and speed/pause controls.
+### 1. Install Ollama on Windows
 
-## Run locally
+Download and install Ollama: https://ollama.com/download/windows
+
+Open PowerShell and download the recommended lightweight model:
+
+```powershell
+ollama pull qwen3:1.7b
+```
+
+That model is about 1.4 GB in Ollama's model library. The Qwen3 4B model is larger (about 2.5 GB) and can be tried later if your laptop handles it comfortably. Model sizes and tags: https://ollama.com/library/qwen3
+
+Check that the model is installed:
+
+```powershell
+ollama list
+```
+
+The Ollama app normally starts its local service automatically. Confirm the local API responds:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:11434/api/tags
+```
+
+### 2. Configure ORBIT
+
+Copy `.env.example` to `.env` in the project root. The default settings are already configured for local Ollama:
+
+```env
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OLLAMA_MODEL=qwen3:1.7b
+ORBIT_TICK_SECONDS=3
+ORBIT_AI_INTERVAL_TICKS=7
+ORBIT_DECISIONS_PER_TICK=2
+ORBIT_AI_CONCURRENCY=1
+ORBIT_DB_PATH=./data/orbit.sqlite3
+```
+
+There is no API key field. You can remove the old `OPENAI_API_KEY` entry from your existing `.env` file; ORBIT no longer reads it.
+
+### 3. Install and run ORBIT
 
 Requires Python 3.11 or newer.
 
-```bash
-python -m venv .venv
-# Windows PowerShell:
-.venv\Scripts\Activate.ps1
-# macOS / Linux:
-# source .venv/bin/activate
-pip install -r requirements.txt
-```
-
-Copy `.env.example` to `.env`, add your API key, then load the environment variables before starting the server. On Windows PowerShell:
-
 ```powershell
-Copy-Item .env.example .env
-$env:OPENAI_API_KEY="your-key-here"
-$env:ORBIT_MODEL="gpt-6-luna"
-uvicorn backend.main:app --reload
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn backend.main:app --reload
 ```
 
 Open http://127.0.0.1:8000.
 
-You can run the world with no key in disconnected/demo mode, but model-driven decisions and resident conversations will remain disabled. The UI says so explicitly; it will not pretend rule-based behavior is AI.
+### 4. Check the connection
 
-## Configuration
+Open http://127.0.0.1:8000/api/health
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `OPENAI_API_KEY` | empty | Server-side key; never put this in frontend code or commit it |
-| `ORBIT_MODEL` | `gpt-6-luna` | Model name accessible to your API project |
-| `ORBIT_DECISIONS_PER_TICK` | `2` | How many separate residents receive a model turn per cycle |
-| `ORBIT_AI_CONCURRENCY` | `2` | Maximum concurrent resident requests |
-| `ORBIT_TICK_SECONDS` | `3` | Real seconds per movement / world update |
-| `ORBIT_AI_INTERVAL_TICKS` | `7` | World updates between AI batches (default AI cadence ≈ 21 seconds) |
-| `ORBIT_DB_PATH` | `./data/orbit.sqlite3` | SQLite database file location |
+When everything is ready, it should report:
 
-Each AI turn is a billable model request. With 250 agents, cost and rate limits matter. ORBIT staggers residents through a rotating queue instead of sending 250 requests every tick. Raise the number of AI decisions per tick only after checking your model pricing and rate limits.
+```json
+{
+  "status": "ok",
+  "provider": "ollama-local",
+  "ai_enabled": true,
+  "model": "qwen3:1.7b"
+}
+```
+
+If it says Ollama is not reachable, open the Ollama app or run `ollama serve`. If it says the model is not installed, run `ollama pull qwen3:1.7b`.
+
+## How the simulation works
+
+- 250 residents have individual identities, jobs, personalities, friends, family links, needs and money.
+- Each AI request receives that resident's own profile, nearby people, recent personal memories and relationship notes.
+- The local model chooses an action and can change that resident's goal, mood, needs, money and relationship records.
+- Residents save bounded personal memories in SQLite.
+- Characters walk toward destinations; the browser polls the world every second.
+- The simulation updates movement every 3 seconds by default.
+- Two residents get AI turns every seven world ticks (about 21 seconds), rotating through the population. This is scheduled sequential thinking, not 250 parallel model calls.
+- Use the resident profile's Talk to them action to have a direct local-model conversation.
+
+## Performance and hardware
+
+Start with `qwen3:1.7b` on a laptop with 16 GB RAM and a 4 GB GTX 1650. Local model generation speed depends on available RAM/VRAM and other apps using the GPU. Try `qwen3:4b` only if the smaller model works smoothly.
+
+Local inference does not have per-request API charges, but it uses your computer's memory, CPU/GPU and electricity. The first response can take longer while the model loads.
 
 ## API endpoints
 
-- `GET /api/health` — server and AI connection status
-- `GET /api/state` — world, metrics, residents and latest events
-- `GET /api/residents/{id}` — private resident record, including memory and relationship details
-- `POST /api/control` — pause/resume and set speed
-- `POST /api/residents/{id}/interact` — talk to a resident using their character prompt
-- `POST /api/agents/{id}/think` — trigger an individual resident decision immediately
+- `GET /api/health` — local Ollama/model connection status
+- `GET /api/state` — world, metrics, residents and recent events
+- `GET /api/residents/{id}` — private resident record, including memories and relationships
+- `POST /api/control` — pause/resume and speed
+- `POST /api/residents/{id}/interact` — talk to one resident
+- `POST /api/agents/{id}/think` — trigger one resident decision immediately
 
-## Persistence and hosting
+## Important limitations
 
-SQLite is persistent on a normal local machine. For cloud hosting, mount a persistent disk/volume and set `ORBIT_DB_PATH` to a file on that volume. Without a persistent volume, many hosting providers may reset the database on redeploy or restart. Keep `OPENAI_API_KEY` in the host's secret/environment settings, not in GitHub.
+This is still an early agent-simulation foundation, not a finished society game. Decisions are generated by a real local language model when Ollama is running, but the model is prompted to choose from a defined action set and the simulation engine enforces state changes. Family formation, detailed crime investigations, evidence chains, court procedures, pathfinding, advanced economy and building interiors remain future work.
 
-The server must stay running for the town to advance. A static GitHub Pages deployment can host only the frontend; it cannot run this Python simulation worker or securely hold the API key. Deploy the Python app as a web service (or use the included Dockerfile) for the live world.
-
-## Current limits — honest roadmap
-
-This is still an early AI-agent foundation, not a finished society simulator. Resident decisions are real model calls when configured, but the model is scheduled gradually and does not run 250 minds continuously in parallel. Families and relationship records are seeded and can evolve, but marriage, long-term family formation, legal procedure, police evidence chains, a full economy, pathfinding and interior spaces still need dedicated systems. The SQLite service is a single-world prototype; multi-user access, backups, authentication and production hardening are not yet included.
+The simulation runs while the Python backend is running on your computer. Local SQLite progress remains in the project folder. It does not keep running when your PC or server is off.

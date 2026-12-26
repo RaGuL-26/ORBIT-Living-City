@@ -7,6 +7,8 @@ import random
 import sqlite3
 import time
 from contextlib import asynccontextmanager
+
+import httpx
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -17,11 +19,6 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-try:
-    from openai import AsyncOpenAI
-except ImportError:  # The server can still boot in disconnected/demo mode.
-    AsyncOpenAI = None  # type: ignore[assignment,misc]
-
 ROOT = Path(__file__).resolve().parent.parent
 try:
     from dotenv import load_dotenv
@@ -30,14 +27,13 @@ except ImportError:
     pass
 STATIC = ROOT / "frontend"
 DB_PATH = Path(os.getenv("ORBIT_DB_PATH", str(ROOT / "data" / "orbit.sqlite3")))
-MODEL = os.getenv("ORBIT_MODEL", "gpt-6-luna")
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:1.7b").strip()
 # Movement/world updates and AI thinking run on separate clocks.
 TICK_SECONDS = max(1, int(os.getenv("ORBIT_TICK_SECONDS", "3")))
 AI_INTERVAL_TICKS = max(1, int(os.getenv("ORBIT_AI_INTERVAL_TICKS", "7")))
 AI_DECISIONS_PER_TICK = max(1, min(10, int(os.getenv("ORBIT_DECISIONS_PER_TICK", "2"))))
 AI_CONCURRENCY = max(1, min(5, int(os.getenv("ORBIT_AI_CONCURRENCY", "2"))))
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
-client = AsyncOpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY and AsyncOpenAI else None
 
 FIRST_NAMES = ["Aarav", "Mira", "Kavin", "Ananya", "Ishaan", "Meera", "Arjun", "Nila", "Dev", "Tara", "Rohan", "Diya", "Vikram", "Aditi", "Sanjay", "Priya", "Naveen", "Keerthi", "Aditya", "Janani", "Rahul", "Ira", "Surya", "Lavanya", "Manoj", "Pooja", "Gautham", "Riya", "Ashwin", "Anu", "Kabir", "Sahana", "Varun", "Asha", "Pranav", "Leela"]
 LAST_NAMES = ["Sharma", "Iyer", "Kumar", "Rao", "Menon", "Patel", "Nair", "Reddy", "Das", "Kapoor", "Krishnan", "Thomas", "Bose", "Jain", "Pillai", "Singh", "Varma", "Gupta", "Fernandes", "Mohan", "Balan", "Mistry"]
@@ -267,7 +263,67 @@ def add_memory(p: dict[str, Any], memory: str) -> None:
 
 
 def ai_is_enabled() -> bool:
-    return client is not None and bool(OPENAI_API_KEY)
+    return bool(world.get("model_available"))
+
+
+async def refresh_ollama_status() -> bool:
+    """Check whether the local Ollama service and configured model are available."""
+    try:
+        async with httpx.AsyncClient(timeout=4.0) as session:
+            response = await session.get(f"{OLLAMA_BASE_URL}/api/tags")
+            response.raise_for_status()
+            payload = response.json()
+        installed = {item.get("name", "") for item in payload.get("models", [])}
+        available = OLLAMA_MODEL in installed
+        world["model_available"] = available
+        world["provider_checked_at"] = time.time()
+        if available:
+            world["last_ai_error"] = None
+        elif installed:
+            world["last_ai_error"] = f"Model {OLLAMA_MODEL} is not installed. Run: ollama pull {OLLAMA_MODEL}"
+        else:
+            world["last_ai_error"] = f"No Ollama models found. Run: ollama pull {OLLAMA_MODEL}"
+        return available
+    except Exception:
+        world["model_available"] = False
+        world["provider_checked_at"] = time.time()
+        world["last_ai_error"] = "Ollama is not reachable. Open the Ollama app or run 'ollama serve'."
+        return False
+
+
+async def generate_model_text(
+    instructions: str,
+    input_text: str,
+    *,
+    json_mode: bool = False,
+    max_output_tokens: int = 256,
+) -> str:
+    """Generate a response from the locally running Ollama model."""
+    payload: dict[str, Any] = {
+        "model": OLLAMA_MODEL,
+        "messages": [
+            {"role": "system", "content": instructions},
+            {"role": "user", "content": input_text},
+        ],
+        "stream": False,
+        "keep_alive": "10m",
+        "options": {"temperature": 0.45, "num_predict": max_output_tokens},
+    }
+    if json_mode:
+        payload["format"] = "json"
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(150.0, connect=5.0)) as session:
+            response = await session.post(f"{OLLAMA_BASE_URL}/api/chat", json=payload)
+            response.raise_for_status()
+            data = response.json()
+    except httpx.ConnectError as exc:
+        raise RuntimeError("Cannot connect to Ollama. Start the Ollama app and make sure it is running.") from exc
+    except httpx.HTTPStatusError as exc:
+        raise RuntimeError(f"Ollama returned HTTP {exc.response.status_code}: {exc.response.text[:220]}") from exc
+    content = data.get("message", {}).get("content", "")
+    if not content:
+        raise RuntimeError("Ollama returned an empty response.")
+    return str(content).strip()
 
 
 def decision_schema_prompt(p: dict[str, Any], nearby: list[dict[str, Any]]) -> str:
@@ -303,22 +359,21 @@ Make a plausible, modest decision consistent with this person's life. Choices sh
 
 async def call_resident_brain(p: dict[str, Any], people: list[dict[str, Any]]) -> dict[str, Any]:
     if not ai_is_enabled():
-        raise RuntimeError("OpenAI model is not configured on this server.")
+        raise RuntimeError("Local Ollama model is unavailable. Start Ollama and install the configured model.")
     x, y = p.get("position", [0, 0])
     nearby = [
         {"id": q["id"], "name": q["name"], "state": q["state"], "known": str(q["id"]) in p.get("relationships", {})}
         for q in people if q["id"] != p["id"] and q["state"] != "detained"
         and abs(q.get("position", [9999, 9999])[0] - x) + abs(q.get("position", [9999, 9999])[1] - y) < 120
     ][:8]
-    response = await client.responses.create(
-        model=MODEL,
-        instructions="You are a grounded, continuity-aware simulated person. Return only valid JSON matching the requested fields.",
-        input=decision_schema_prompt(p, nearby),
-        text={"format": {"type": "json_object"}},
+    output = await generate_model_text(
+        "You are a grounded, continuity-aware simulated person. Return only valid JSON matching the requested fields.",
+        decision_schema_prompt(p, nearby),
+        json_mode=True,
         max_output_tokens=350,
     )
     try:
-        action = json.loads(response.output_text)
+        action = json.loads(output)
     except (ValueError, TypeError) as exc:
         raise RuntimeError("The model returned an invalid decision object.") from exc
     allowed = {"work", "rest", "socialize", "go_home", "shop", "help", "investigate", "avoid", "argue", "reconcile", "report", "wait"}
@@ -457,6 +512,8 @@ async def simulation_loop() -> None:
         await asyncio.sleep(TICK_SECONDS)
         if not world["running"]:
             continue
+        if time.time() - world.get("provider_checked_at", 0.0) > 30:
+            await refresh_ollama_status()
         async with world_lock:
             selected = await asyncio.to_thread(advance_world)
         if ai_is_enabled() and selected:
@@ -475,6 +532,7 @@ async def simulation_loop() -> None:
 async def lifespan(app: FastAPI):
     global worker_task
     await asyncio.to_thread(db_init)
+    await refresh_ollama_status()
     worker_task = asyncio.create_task(simulation_loop())
     yield
     if worker_task:
@@ -503,7 +561,16 @@ class InteractRequest(BaseModel):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "ai_enabled": ai_is_enabled(), "model": MODEL if ai_is_enabled() else None, "version": "0.2.0"}
+    available = await refresh_ollama_status()
+    return {
+        "status": "ok",
+        "provider": "ollama-local",
+        "ai_enabled": available,
+        "model": OLLAMA_MODEL,
+        "ollama_url": OLLAMA_BASE_URL,
+        "detail": world.get("last_ai_error"),
+        "version": "0.3.0",
+    }
 
 
 @app.get("/api/state")
@@ -518,7 +585,8 @@ async def get_state():
     memory_count = sum(bool(p.get("memories")) for p in people)
     return {
         "day": world["day"], "clock": clock_text(), "running": world["running"], "speed": world["speed"],
-        "ai": {"enabled": ai_is_enabled(), "model": MODEL if ai_is_enabled() else None,
+        "ai": {"enabled": ai_is_enabled(), "provider": "ollama-local", "model": OLLAMA_MODEL,
+               "detail": world.get("last_ai_error"),
                "decisions_per_tick": AI_DECISIONS_PER_TICK,
                "turn_interval_seconds": TICK_SECONDS * AI_INTERVAL_TICKS,
                "last_error": world.get("last_ai_error")},
@@ -553,26 +621,26 @@ async def simulation_control(payload: ControlRequest):
 @app.post("/api/residents/{person_id}/interact")
 async def interact(person_id: int, payload: InteractRequest):
     if not ai_is_enabled():
-        raise HTTPException(503, "AI is not connected. Add OPENAI_API_KEY to the server environment, then restart ORBIT.")
+        await refresh_ollama_status()
+    if not ai_is_enabled():
+        raise HTTPException(503, world.get("last_ai_error") or "Local Ollama model is unavailable.")
     p = get_person(person_id)
     if not p:
         raise HTTPException(404, "Resident not found")
     try:
-        response = await client.responses.create(
-            model=MODEL,
-            instructions=(
+        reply = await generate_model_text(
+            (
                 "Roleplay as this specific simulated resident, not as an assistant. Speak naturally in first person. "
                 "Only know facts in the supplied profile and memories. Do not claim to be an AI. Keep the response under 90 words. "
                 "Return plain text, not JSON."
             ),
-            input=json.dumps({
+            json.dumps({
                 "resident": {k: p.get(k) for k in ("name", "age", "job", "district", "personality", "state", "goal", "happiness", "stress", "trust")},
                 "personal_memories": p.get("memories", [])[-10:],
                 "message_from_observer": payload.message,
             }, ensure_ascii=False),
             max_output_tokens=160,
         )
-        reply = response.output_text.strip()
     except Exception as exc:
         raise HTTPException(502, f"Model request failed: {str(exc)[:220]}") from exc
     add_memory(p, f"Observer said: {payload.message[:100]} — I replied: {reply[:100]}")
@@ -586,7 +654,9 @@ async def interact(person_id: int, payload: InteractRequest):
 @app.post("/api/agents/{person_id}/think")
 async def think_now(person_id: int):
     if not ai_is_enabled():
-        raise HTTPException(503, "AI is not connected. Add OPENAI_API_KEY to the server environment.")
+        await refresh_ollama_status()
+    if not ai_is_enabled():
+        raise HTTPException(503, world.get("last_ai_error") or "Local Ollama model is unavailable.")
     p = get_person(person_id)
     if not p:
         raise HTTPException(404, "Resident not found")

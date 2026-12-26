@@ -77,10 +77,12 @@ def test_public_resident_record_does_not_leak_private_prompt_context(city):
     assert "personality" not in record
 
 
-def test_ai_is_explicitly_disabled_without_server_key(city, monkeypatch):
-    monkeypatch.setattr(city, "OPENAI_API_KEY", "")
-    monkeypatch.setattr(city, "client", None)
+def test_ai_is_disabled_until_local_ollama_model_is_confirmed(city):
+    city.world["model_available"] = False
     assert city.ai_is_enabled() is False
+
+    city.world["model_available"] = True
+    assert city.ai_is_enabled() is True
 
 def test_resident_walks_toward_destination_each_world_tick(city):
     person = city.get_person(1)
