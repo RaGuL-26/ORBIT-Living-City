@@ -51,7 +51,7 @@ BUILDINGS = [
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 db_lock = asyncio.Lock()
 world_lock = asyncio.Lock()
-world: dict[str, Any] = {"day": 1, "minute": 420, "running": True, "speed": 1, "tick_count": 0, "ai_cursor": 0, "ai_decisions": 0, "last_ai_error": None}
+world: dict[str, Any] = {"day": 1, "minute": 420, "running": True, "speed": 1, "tick_count": 0, "ai_cursor": 0, "ai_decisions": 0, "last_ai_error": None, "model_available": False, "provider_checked_at": 0.0}
 worker_task: asyncio.Task | None = None
 rng = random.Random(20261226)
 

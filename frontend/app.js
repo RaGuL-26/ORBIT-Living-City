@@ -35,7 +35,7 @@ function renderWorld(world){
  $("railAi").textContent=connected?"AI ONLINE":"AI OFF";
  $("modelName").textContent="MODEL · "+(connected?ai.model:"NOT CONNECTED");
  $("brainHeadline").textContent=connected?"Resident minds are thinking":"Waiting for a model";
- $("brainCopy").textContent=connected?"Each resident receives an individual turn. Their memories, current needs and relationships shape the next decision.":"Connect an API key on the server. Each resident will then receive individual model-driven turns with their own memory and relationships.";
+ $("brainCopy").textContent=connected?"Each resident receives an individual turn. Their memories, current needs and relationships shape the next decision.":"Start the Ollama app and install the configured local model to enable resident minds.";
  const memory=world.metrics?.residents_with_memories||0;
  $("memoryProgress").textContent=memory+" / "+world.residents.length;
  $("memoryBar").style.width=(memory/Math.max(1,world.residents.length)*100)+"%";
