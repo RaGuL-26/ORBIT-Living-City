@@ -1,7 +1,7 @@
 (() => {
 "use strict";
 const $ = (id) => document.getElementById(id);
-const state = { world:null, selected:1, paused:false, speed:1, zoom:1, showMood:false, chatResident:null, district:"All districts", poll:null };
+const state = { world:null, selected:1, paused:false, speed:1, zoom:1, showMood:false, chatResident:null, district:"All districts", poll:null, visualPositions:{}, animationFrame:0 };
 const palette = { home:"#81ddc7", work:"#e9bd75", social:"#ed8e93", sleep:"#81ddc7", detained:"#b7a4f3" };
 const canvas=$("cityMap"), ctx=canvas.getContext("2d");
 const mapLayout={buildings:[
@@ -59,9 +59,54 @@ function drawBuilding(b){
  for(let wx=x+16;wx<x+w-12;wx+=25)for(let wy=y+39;wy<y+h-9;wy+=23){ctx.fillRect(wx,wy,8,7);}
  ctx.globalAlpha=1;
 }
+const SKIN_TONES=["#f2c6a5","#d9a47f","#bd8060","#986447","#e7b58f","#80523f","#eac9b0","#c58d6a"];
+const HAIR_TONES=["#201b1b","#34251f","#5a392b","#1c2630","#765039","#332b46","#a4774b"];
+const SHIRT_TONES=["#6eb7a8","#d59c67","#8e9ed0","#c77d8e","#79a5c8","#9e8db9","#c2a66d","#65937b"];
+function lookFor(p){
+ const n=Number(p.id)||1;
+ return {skin:SKIN_TONES[(n*7+3)%SKIN_TONES.length],hair:HAIR_TONES[(n*5+1)%HAIR_TONES.length],shirt:SHIRT_TONES[(n*11+2)%SHIRT_TONES.length],style:n%4,accessory:n%13===0};
+}
+function drawAvatar(p,x,y,now,selected){
+ const n=Number(p.id)||1,look=lookFor(p),phase=n*1.713;
+ const status=stateName(p),walking=status==="work"||status==="social";
+ const pace=now*.0065+phase,bob=Math.sin(pace)*(walking?2.1:.8);
+ const step=Math.sin(pace*1.8)*(walking?3.2:.45);
+ const headY=y-12+bob,bodyY=y+3+bob;
+ // Soft ground shadow and selected halo.
+ ctx.save();
+ ctx.fillStyle="#061117";ctx.globalAlpha=.38;ctx.beginPath();ctx.ellipse(x,y+10,9,3.3,0,0,Math.PI*2);ctx.fill();ctx.globalAlpha=1;
+ if(selected){ctx.strokeStyle="#eafff9";ctx.lineWidth=1.5;ctx.shadowColor="#8ce5d0";ctx.shadowBlur=12;ctx.beginPath();ctx.arc(x,y-3,17,0,Math.PI*2);ctx.stroke();ctx.shadowBlur=0;}
+ // Legs and little shoes animate while travelling / socialising.
+ ctx.strokeStyle="#28333a";ctx.lineWidth=3.2;ctx.lineCap="round";
+ ctx.beginPath();ctx.moveTo(x-2,bodyY+6);ctx.lineTo(x-3+step*.48,y+9);ctx.moveTo(x+2,bodyY+6);ctx.lineTo(x+3-step*.48,y+9);ctx.stroke();
+ ctx.fillStyle="#d8e3df";ctx.beginPath();ctx.ellipse(x-3+step*.48,y+9,2.5,1.6,0,0,Math.PI*2);ctx.ellipse(x+3-step*.48,y+9,2.5,1.6,0,0,Math.PI*2);ctx.fill();
+ // Torso, sleeves, neck.
+ const shirt=ctx.createLinearGradient(x-7,bodyY,x+7,bodyY+13);shirt.addColorStop(0,look.shirt);shirt.addColorStop(1,"#273b4b");
+ ctx.fillStyle=shirt;ctx.beginPath();ctx.moveTo(x-5,bodyY);ctx.quadraticCurveTo(x,bodyY-3,x+5,bodyY);ctx.lineTo(x+8,bodyY+10);ctx.quadraticCurveTo(x,bodyY+14,x-8,bodyY+10);ctx.closePath();ctx.fill();
+ ctx.fillStyle=look.skin;ctx.fillRect(x-2,headY+6,4,4);
+ // Round shaded face.
+ const face=ctx.createRadialGradient(x-3,headY-3,1,x+1,headY+1,10);face.addColorStop(0,"#fff0df");face.addColorStop(.3,look.skin);face.addColorStop(1,"#724d42");
+ ctx.fillStyle=face;ctx.beginPath();ctx.ellipse(x,headY,7.1,8.2,0,0,Math.PI*2);ctx.fill();
+ // Hair shape varies per resident.
+ ctx.fillStyle=look.hair;
+ if(look.style===0){ctx.beginPath();ctx.ellipse(x,headY-4.1,7.5,5.2,0,Math.PI,Math.PI*2);ctx.fill();ctx.fillRect(x-7,headY-4,2,4);}
+ else if(look.style===1){ctx.beginPath();ctx.ellipse(x-1,headY-5,7.5,4.8,-.1,Math.PI,Math.PI*2);ctx.fill();ctx.beginPath();ctx.ellipse(x+5,headY-1,2.4,5,0,0,Math.PI*2);ctx.fill();}
+ else if(look.style===2){ctx.beginPath();ctx.ellipse(x,headY-4,7.4,4.2,0,Math.PI,Math.PI*2);ctx.fill();ctx.beginPath();ctx.moveTo(x-7,headY-4);ctx.quadraticCurveTo(x-5,headY-10,x,headY-9);ctx.quadraticCurveTo(x+7,headY-9,x+7,headY-3);ctx.closePath();ctx.fill();}
+ else{ctx.beginPath();ctx.ellipse(x,headY-3,8,5.5,0,Math.PI,Math.PI*2);ctx.fill();ctx.beginPath();ctx.ellipse(x-6,headY+2,2,7,0,0,Math.PI*2);ctx.ellipse(x+6,headY+2,2,7,0,0,Math.PI*2);ctx.fill();}
+ // Eyes blink occasionally; facial details remain visible at normal map scale.
+ const blink=(Math.sin(now*.0016+n*8.1)>.997);
+ ctx.strokeStyle="#392c2b";ctx.fillStyle="#2b2727";ctx.lineWidth=1;
+ if(blink){ctx.beginPath();ctx.moveTo(x-3.6,headY-.5);ctx.lineTo(x-1.8,headY-.5);ctx.moveTo(x+1.8,headY-.5);ctx.lineTo(x+3.6,headY-.5);ctx.stroke();}
+ else{ctx.beginPath();ctx.arc(x-2.7,headY-.5,.75,0,Math.PI*2);ctx.arc(x+2.7,headY-.5,.75,0,Math.PI*2);ctx.fill();}
+ ctx.strokeStyle="#75483f";ctx.lineWidth=.8;ctx.beginPath();ctx.arc(x,headY+2.3,1.7,.15,Math.PI-.15);ctx.stroke();
+ if(look.accessory){ctx.strokeStyle="#d7c28d";ctx.lineWidth=1.2;ctx.beginPath();ctx.arc(x,headY-1,8.5,Math.PI*1.05,Math.PI*1.95);ctx.stroke();}
+ // Tiny state marker floats over the resident.
+ if(selected){ctx.fillStyle="#f5fffc";ctx.font="700 11px Manrope";ctx.fillText(p.name,x+13,headY-8);}
+ ctx.restore();
+}
 function renderMap(){
  if(!state.world)return;
- const w=1200,h=760;ctx.clearRect(0,0,w,h);
+ const w=1200,h=760,now=performance.now();ctx.clearRect(0,0,w,h);
  const bg=ctx.createLinearGradient(0,0,w,h);bg.addColorStop(0,"#1d4144");bg.addColorStop(.55,"#17363b");bg.addColorStop(1,"#102b33");ctx.fillStyle=bg;ctx.fillRect(0,0,w,h);
  ctx.save();ctx.globalAlpha=.22;ctx.strokeStyle="#b1d2c6";ctx.lineWidth=1;
  for(let x=0;x<w;x+=45){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,h);ctx.stroke();}
@@ -78,12 +123,15 @@ function renderMap(){
  for(let i=0;i<42;i++){const x=(i*197+93)%1160+15,y=(i*131+47)%710+20;if(mapLayout.buildings.some(b=>x>b.x-8&&x<b.x+b.w+8&&y>b.y-8&&y<b.y+b.h+8))continue;ctx.fillStyle=i%2?"#5e9a78":"#7eaa81";ctx.globalAlpha=.55;ctx.beginPath();ctx.arc(x,y,4+(i%3),0,Math.PI*2);ctx.fill();ctx.globalAlpha=1;}
  const residents=state.world.residents||[];
  residents.forEach(p=>{
-  const pos=p.position||p.pos||[100,100],point=projectPoint(Number(pos[0]),Number(pos[1]));const selected=p.id===state.selected;
-  const color=palette[stateName(p)]||palette.home;
-  if(state.showMood){const happy=Number(p.happiness??55);ctx.fillStyle=happy>70?"#79d8b5":happy>45?"#e5c67c":"#e88e92";}else{ctx.fillStyle=color;}
-  ctx.globalAlpha=.28;ctx.beginPath();ctx.arc(point[0],point[1],selected?18:7,0,Math.PI*2);ctx.fill();ctx.globalAlpha=1;
-  ctx.beginPath();ctx.fillStyle=state.showMood?(Number(p.happiness??50)>65?"#79d8b5":Number(p.happiness??50)>42?"#e5c67c":"#e88e92"):color;ctx.arc(point[0],point[1],selected?5.8:2.8,0,Math.PI*2);ctx.fill();
-  if(selected){ctx.strokeStyle="#f1fffb";ctx.lineWidth=1.5;ctx.beginPath();ctx.arc(point[0],point[1],11,0,Math.PI*2);ctx.stroke();ctx.fillStyle="#fff";ctx.font="bold 11px Manrope";ctx.fillText(p.name,point[0]+13,point[1]-10);}
+  const target=p.position||p.pos||[100,100],key=String(p.id);
+  if(!state.visualPositions[key])state.visualPositions[key]={x:Number(target[0]),y:Number(target[1])};
+  const visual=state.visualPositions[key],dx=Number(target[0])-visual.x,dy=Number(target[1])-visual.y;
+  visual.x+=dx*.065;visual.y+=dy*.065;
+  const wander=stateName(p)==="social"?3.4:stateName(p)==="work"?1.2:.45;
+  const phase=(Number(p.id)||1)*1.713;
+  const px=visual.x+Math.sin(now*.0008+phase)*wander,py=visual.y+Math.cos(now*.0007+phase)*wander*.55;
+  const point=projectPoint(px,py);
+  drawAvatar(p,point[0],point[1],now,p.id===state.selected);
  });
  ctx.fillStyle="#dce9de";ctx.globalAlpha=.8;ctx.font="10px 'DM Mono',monospace";ctx.fillText("NORTH",1130,27);ctx.fillText("▲",1142,43);ctx.globalAlpha=1;
 }
@@ -135,11 +183,13 @@ $("eventsNav").onclick=()=>{$("timeline").scrollIntoView({behavior:"smooth",bloc
 $("settingsBtn").onclick=()=>toast("Server settings: configure OPENAI_API_KEY in your backend environment, never in this browser.");
 canvas.addEventListener("click",e=>{
  if(!state.world)return;const rect=canvas.getBoundingClientRect();const px=(e.clientX-rect.left)*1200/rect.width,py=(e.clientY-rect.top)*760/rect.height;
- let nearest=18,match=null;
- for(const p of state.world.residents){const pos=p.position||[0,0],projected=projectPoint(pos[0],pos[1]),d=Math.hypot(projected[0]-px,projected[1]-py);if(d<nearest){nearest=d;match=p;}}
+ let nearest=24,match=null;
+ for(const p of state.world.residents){const visual=state.visualPositions[String(p.id)]||{x:(p.position||[0,0])[0],y:(p.position||[0,0])[1]},projected=projectPoint(visual.x,visual.y),d=Math.hypot(projected[0]-px,projected[1]-py);if(d<nearest){nearest=d;match=p;}}
  if(match){state.selected=match.id;renderResident();renderDirectory();renderMap();}
 });
 $("chatModal").hidden=true;
 refresh();
+function animate(){renderMap();state.animationFrame=requestAnimationFrame(animate);}
+state.animationFrame=requestAnimationFrame(animate);
 state.poll=setInterval(refresh,3500);
 })();

@@ -82,8 +82,45 @@ def db_init() -> None:
         world["speed"] = int(meta.get("speed", 1))
         world["ai_cursor"] = int(meta.get("ai_cursor", 0))
         world["ai_decisions"] = int(meta.get("ai_decisions", 0))
+        migrate_home_layout(conn)
         if conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0:
             add_event_db(conn, "CITY", "Welcome to Orbit. 250 residents have a home, a job and a life to build.")
+
+
+HOME_ZONES = {
+    "Old Quarter": (85, 95, 300, 235),
+    "Market Square": (365, 65, 680, 235),
+    "Riverside": (350, 270, 760, 420),
+    "Tech Park": (760, 75, 1085, 270),
+    "Garden Ward": (755, 405, 1085, 605),
+    "Harbour": (65, 260, 315, 415),
+    "University Hill": (65, 415, 355, 610),
+    "Central Ward": (370, 425, 690, 610),
+}
+
+
+def home_for_district(district: str) -> list[int]:
+    x1, y1, x2, y2 = HOME_ZONES[district]
+    return [rng.randint(x1, x2), rng.randint(y1, y2)]
+
+
+def migrate_home_layout(conn: sqlite3.Connection) -> None:
+    marker = conn.execute("SELECT value FROM world_meta WHERE key='home_layout_v2'").fetchone()
+    if marker and marker[0] == "true":
+        return
+    residents = load_people(conn)
+    for person in residents:
+        district = person.get("district", "Central Ward")
+        old_home = person.get("home", [0, 0])
+        # Existing v0.2 databases clustered almost all homes in one corner.
+        if old_home[0] < 350 and old_home[1] < 270 and district in HOME_ZONES:
+            new_home = home_for_district(district)
+            person["home"] = new_home
+            if person.get("state") in {"home", "sleep"}:
+                person["position"] = new_home
+            save_person(conn, person)
+    conn.execute("INSERT INTO world_meta(key,value) VALUES('home_layout_v2','true') ON CONFLICT(key) DO UPDATE SET value='true'", ())
+    conn.commit()
 
 
 def seed_residents(conn: sqlite3.Connection) -> None:
@@ -92,7 +129,7 @@ def seed_residents(conn: sqlite3.Connection) -> None:
         name = f"{FIRST_NAMES[i % len(FIRST_NAMES)]} {LAST_NAMES[(i // len(FIRST_NAMES)) % len(LAST_NAMES)]}"
         job = JOBS[rng.randrange(len(JOBS))]
         district = DISTRICTS[i % len(DISTRICTS)]
-        home = [int(95 + rng.random() * 180), int(105 + rng.random() * 125)]
+        home = home_for_district(district)
         p = {
             "id": i + 1, "name": name, "age": rng.randint(18, 68), "job": job,
             "district": district, "family_id": i // 3 + 1, "partner_id": None,

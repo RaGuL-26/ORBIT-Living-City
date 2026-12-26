@@ -4,7 +4,7 @@ ORBIT is a persistent town simulation prototype with individual resident minds. 
 
 ## The important difference in v0.2
 
-The first prototype used browser-side random rules. This version moves simulation state to a Python server and adds a real model integration:
+The first prototype used browser-side random rules. This version moves simulation state to a Python server and adds a real model integration. The map uses animated 2D canvas characters (not 3D meshes):
 
 - **Individual agent turns:** each resident gets a separate model request with their own profile, needs, current situation, relationship notes and recent memories.
 - **Persistent memory:** each resident has a bounded personal memory log saved to SQLite.
@@ -12,6 +12,8 @@ The first prototype used browser-side random rules. This version moves simulatio
 - **Consequences:** decisions can affect needs, money, relationship trust, state and the city event timeline.
 - **Resident conversations:** use “Talk to them” to send a message to one resident's individual character prompt.
 - **Live simulation:** the server advances world time and schedules residents in a rotating queue.
+- **Animated resident avatars:** small shaded, round-faced characters with varied hair, face and clothing colours, breathing/blinking idle motion, tiny walking cycles and smooth interpolation when a resident changes location.
+- **Spread-out neighbourhoods:** homes are distributed across the eight districts; existing v0.2 databases are migrated once so the city is not clustered into one corner.
 - **Game-like interface:** city map, resident dossier, searchable directory, event timeline, AI status and speed/pause controls.
 
 ## Run locally
