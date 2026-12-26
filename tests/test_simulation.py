@@ -149,6 +149,7 @@ def test_generate_model_text_disables_thinking_in_ollama_chat(city, monkeypatch)
     captured = {}
 
     class FakeResponse:
+        status_code = 200
         def raise_for_status(self):
             return None
         def json(self):
