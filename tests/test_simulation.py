@@ -510,7 +510,7 @@ def test_agent_turn_applies_result_to_latest_resident_state(city,monkeypatch):
 
 def test_case_report_page_is_a_real_navigable_html_page(city):
     response=asyncio.run(city.case_report_page(4))
-    assert response.path.endswith("case.html")
+    assert str(response.path).endswith("case.html")
     assert response.media_type == "text/html"
 
 
