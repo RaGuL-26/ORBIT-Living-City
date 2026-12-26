@@ -696,15 +696,27 @@ async def interact(person_id: int, payload: InteractRequest):
     if not p:
         raise HTTPException(404, "Resident not found")
     add_agent_log("CHAT", "REQUEST", f"Observer sent a message to {p['name']}.", resident_id=p["id"], resident_name=p["name"])
+    known_ids = set((p.get("friend_ids") or [])[:8]) | {int(rid) for rid in p.get("relationships", {}).keys() if str(rid).isdigit()}
+    if p.get("partner_id"):
+        known_ids.add(int(p["partner_id"]))
+    known_people = []
+    for rid in sorted(known_ids)[:10]:
+        other = get_person(rid)
+        if other:
+            relation = p.get("relationships", {}).get(str(rid), {})
+            known_people.append({"name": other.get("name"), "relationship": relation.get("label", "friend"), "trust": relation.get("trust", 60)})
     try:
         reply = await generate_model_text(
             (
                 "Roleplay as this specific simulated resident, not as an assistant. Speak naturally in first person. "
-                "Only know facts in the supplied profile and memories. Do not claim to be an AI. Keep the response under 90 words. "
+                "Only know facts in the supplied profile, memories and known relationships. Do not claim to be an AI. "
+                "Treat observer advice as a suggestion, never an order: you may agree, hesitate, question it or disagree "
+                "according to your own personality, needs and goals. Do not blindly accept every suggestion. Keep under 90 words. "
                 "Return plain text, not JSON."
             ),
             json.dumps({
-                "resident": {k: p.get(k) for k in ("name", "age", "job", "district", "personality", "state", "goal", "happiness", "stress", "trust")},
+                "resident": {k: p.get(k) for k in ("name", "age", "job", "district", "personality", "state", "goal", "happiness", "stress", "trust", "money", "partner_id")},
+                "known_relationships": known_people,
                 "personal_memories": p.get("memories", [])[-10:],
                 "message_from_observer": payload.message,
             }, ensure_ascii=False),
