@@ -172,3 +172,29 @@ def test_generate_model_text_disables_thinking_in_ollama_chat(city, monkeypatch)
     assert captured["payload"]["think"] is False
     assert captured["payload"]["format"] == "json"
     assert captured["payload"]["stream"] is False
+
+
+def test_activity_feed_includes_city_events_without_duplicating_ai_and_chat(city):
+    city.add_agent_log("DECISION", "SUCCESS", "Mira chose to socialize.", resident_id=2, resident_name="Mira")
+    with city.connect_db() as conn:
+        city.add_event_db(conn, "POLICE", "A report was opened near the market.")
+        city.add_event_db(conn, "AI THOUGHT", "Mira decided to socialize.")
+        city.add_event_db(conn, "CONVERSATION", "Mira spoke with the observer.")
+        conn.commit()
+
+    result = asyncio.run(city.get_agent_logs(limit=20))
+    city_items = [item for item in result["items"] if item["category"] == "CITY"]
+    messages = [item["message"] for item in city_items]
+    assert "A report was opened near the market." in messages
+    assert "Mira decided to socialize." not in messages
+    assert "Mira spoke with the observer." not in messages
+    assert result["summary"]["decisions"] == 1
+
+
+def test_activity_feed_city_filter_returns_only_city_moments(city):
+    with city.connect_db() as conn:
+        city.add_event_db(conn, "POLICE", "A city incident occurred.")
+        conn.commit()
+    result = asyncio.run(city.get_agent_logs(limit=20, category="CITY"))
+    assert result["items"]
+    assert all(item["category"] == "CITY" for item in result["items"])

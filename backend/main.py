@@ -707,6 +707,16 @@ async def get_agent_logs(limit: int = 150, category: str | None = None):
             "FROM agent_logs" + where + " ORDER BY id DESC LIMIT ?",
             (*params, limit),
         ).fetchall()
+        city_rows = []
+        if not category or category.upper() in {"ALL", "CITY"}:
+            city_rows = conn.execute(
+                "SELECT id, created_at, kind, message FROM events "
+                "WHERE kind NOT IN ('AI THOUGHT', 'CONVERSATION') ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        city_total = conn.execute(
+            "SELECT COUNT(*) FROM events WHERE kind NOT IN ('AI THOUGHT', 'CONVERSATION')"
+        ).fetchone()[0]
         totals = conn.execute(
             "SELECT COUNT(*) AS total, "
             "SUM(CASE WHEN category='MODEL' AND status='REQUEST' THEN 1 ELSE 0 END) AS requests, "
@@ -715,9 +725,23 @@ async def get_agent_logs(limit: int = 150, category: str | None = None):
             "SUM(CASE WHEN status='ERROR' THEN 1 ELSE 0 END) AS errors "
             "FROM agent_logs"
         ).fetchone()
+    items = [dict(row) for row in rows]
+    items.extend({
+        "id": "city-" + str(row["id"]),
+        "created_at": row["created_at"],
+        "category": "CITY",
+        "status": "EVENT",
+        "resident_id": None,
+        "resident_name": None,
+        "message": row["message"],
+        "detail": None,
+    } for row in city_rows)
+    items.sort(key=lambda item: item["created_at"], reverse=True)
+    items = items[:limit]
     return {
-        "items": [dict(row) for row in rows],
-        "summary": {key: int(totals[key] or 0) for key in ("total", "requests", "decisions", "chats", "errors")},
+        "items": items,
+        "summary": {**{key: int(totals[key] or 0) for key in ("total", "requests", "decisions", "chats", "errors")},
+                    "total": int(totals["total"] or 0) + int(city_total)},
         "model": OLLAMA_MODEL, "enabled": ai_is_enabled(), "detail": world.get("last_ai_error"),
         "ai_decisions": world["ai_decisions"], "tick_count": world["tick_count"],
     }
