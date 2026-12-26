@@ -186,3 +186,10 @@ h1{font-size:clamp(28px,3.1vw,42px);letter-spacing:-.065em}
 .map-overlay.top-right span+span{padding-left:7px;border-left:1px solid #526b70}
 .city-panel{box-shadow:0 22px 60px #0005,0 1px #d5f1e508 inset}
 .map-legend{background:#07151be8;box-shadow:0 7px 22px #0006}
+
+/* ORBIT 0.11 — population and memorial directory */
+.stats-grid{grid-template-columns:repeat(6,minmax(0,1fr))}
+@media(max-width:1250px){.stats-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:650px){.stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.citizen-row.deceased{opacity:.68}
+.citizen-dot.deceased{background:#9b7a7a;box-shadow:0 0 7px #9b7a7a66}

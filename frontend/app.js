@@ -27,6 +27,7 @@ function renderWorld(world){
  $("happiness").innerHTML=Math.round(m.happiness??0)+'<em>%</em>';
  $("working").textContent=m.working??0;
  $("cases").textContent=m.open_cases??0;
+ $("deceased").textContent=m.deceased??0;
  $("aiTurns").textContent=(m.ai_decisions??0).toLocaleString();
  $("aiTurnFoot").textContent="model-driven resident turns completed";
  const ai=world.ai||{},connected=!!ai.enabled;
@@ -286,7 +287,7 @@ function renderMap(){
  const riverLabel=projectPoint(130,345);ctx.fillStyle="#a9d5d0";ctx.font="9px 'DM Mono',monospace";ctx.fillText("RIVER WALK",riverLabel[0]-26,riverLabel[1]);
  const avenueLabel=projectPoint(970,440);ctx.fillStyle="#d6e0d3";ctx.fillText("ORBIT AVENUE",avenueLabel[0]-34,avenueLabel[1]);
  // Relationship links sit on the ground so buildings and people naturally overlap them.
- const residents=state.world.residents||[];
+ const residents=(state.world.residents||[]).filter(p=>p.life_status!=="deceased");
  const selectedResident=residents.find(p=>p.id===state.selected);
  if(selectedResident){
   const origin=state.visualPositions[String(selectedResident.id)]||{x:Number((selectedResident.position||[600,380])[0]),y:Number((selectedResident.position||[600,380])[1])};
@@ -385,8 +386,8 @@ async function thinkResident(p){
 function renderDirectory(){
  if(!state.world)return;
  const q=$("citizenSearch").value.trim().toLowerCase(),filter=$("citizenFilter").value;
- const list=state.world.residents.filter(p=>(!q||p.name.toLowerCase().includes(q)||p.job.toLowerCase().includes(q)||p.district.toLowerCase().includes(q))&&(filter==="all"||p.state===filter)&&(state.district==="All districts"||p.district===state.district)).slice(0,90);
- $("citizenList").innerHTML=list.map(p=>'<div class="citizen-row '+(p.id===state.selected?"selected":"")+'" data-id="'+p.id+'"><div class="citizen-left"><i class="citizen-dot '+esc(p.state)+'"></i><div><div class="citizen-name">'+esc(p.name)+'</div><div class="citizen-job">'+esc(p.job)+' · '+esc(p.district)+'</div></div></div><span class="citizen-state">'+esc(String(p.state||"home").toUpperCase())+'</span></div>').join("")||'<div class="empty-state">No residents match those filters.</div>';
+ const list=state.world.residents.filter(p=>(!q||p.name.toLowerCase().includes(q)||p.job.toLowerCase().includes(q)||p.district.toLowerCase().includes(q))&&(filter==="all"||(filter==="deceased"?p.life_status==="deceased":p.life_status!=="deceased"&&p.state===filter))&&(state.district==="All districts"||p.district===state.district)).slice(0,90);
+ $("citizenList").innerHTML=list.map(p=>'<div class="citizen-row '+(p.id===state.selected?"selected":"")+(p.life_status==="deceased"?" deceased":"")+'" data-id="'+p.id+'"><div class="citizen-left"><i class="citizen-dot '+esc(p.life_status==="deceased"?"deceased":p.state)+'"></i><div><div class="citizen-name">'+esc(p.name)+'</div><div class="citizen-job">'+esc(p.job)+' · '+esc(p.district)+'</div></div></div><span class="citizen-state">'+esc(p.life_status==="deceased"?"DECEASED":String(p.state||"home").toUpperCase())+'</span></div>').join("")||'<div class="empty-state">No residents match those filters.</div>';
  document.querySelectorAll(".citizen-row").forEach(row=>row.onclick=()=>{state.selected=Number(row.dataset.id);state.followId=state.selected;renderResident();renderDirectory();renderMap();});
 }
 function feedAge(value){
