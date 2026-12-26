@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -110,3 +111,16 @@ def test_ai_turns_are_scheduled_separately_from_movement(city):
     for _ in range(city.AI_INTERVAL_TICKS - 1):
         selected = city.advance_world()
     assert len(selected) == city.AI_DECISIONS_PER_TICK
+
+
+def test_agent_activity_logs_are_persisted_and_summarized(city):
+    city.add_agent_log("MODEL", "REQUEST", "Mira Iyer sent a decision request.", resident_id=2, resident_name="Mira Iyer")
+    city.add_agent_log("DECISION", "SUCCESS", "Mira Iyer chose to socialize.", resident_id=2, resident_name="Mira Iyer", detail="I should check on my neighbour.")
+
+    result = asyncio.run(city.get_agent_logs(limit=10))
+
+    assert len(result["items"]) == 2
+    assert result["summary"]["total"] == 2
+    assert result["summary"]["requests"] == 1
+    assert result["summary"]["decisions"] == 1
+    assert result["items"][0]["detail"] == "I should check on my neighbour."
