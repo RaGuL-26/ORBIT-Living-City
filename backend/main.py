@@ -1230,8 +1230,9 @@ def advance_life_year(conn: sqlite3.Connection, people: list[dict[str,Any]]) -> 
         child=create_child(conn,parent,partner)
         people.append(child);by_id[int(child["id"])]=child;births+=1
     for p in people:
+        if p.get("life_status","alive")=="deceased":continue
         partner=by_id.get(int(p.get("partner_id") or -1))
-        if not partner or int(p["id"])>=int(partner["id"]):continue
+        if not partner or partner.get("life_status","alive")=="deceased" or int(p["id"])>=int(partner["id"]):continue
         if p.get("marriage_status")!="married" or partner.get("marriage_status")!="married":continue
         if p.get("family_plan")!="open" or partner.get("family_plan")!="open":continue
         if p.get("pregnant_until_year") or partner.get("pregnant_until_year"):continue
@@ -1582,7 +1583,7 @@ async def get_agent_logs(limit: int = 150, category: str | None = None):
             "SELECT COUNT(*) AS total, "
             "SUM(CASE WHEN category='MODEL' AND status='REQUEST' THEN 1 ELSE 0 END) AS requests, "
             "SUM(CASE WHEN category='DECISION' AND status='SUCCESS' THEN 1 ELSE 0 END) AS decisions, "
-            "SUM(CASE WHEN category='CHAT' AND status='SUCCESS' THEN 1 ELSE 0 END) AS chats, "
+            "SUM(CASE WHEN category='CHAT' THEN 1 ELSE 0 END) AS chats, "
             "SUM(CASE WHEN status='ERROR' THEN 1 ELSE 0 END) AS errors, "
             "SUM(CASE WHEN category='MODEL' AND status='ERROR' THEN 1 ELSE 0 END) AS model_errors "
             "FROM agent_logs"

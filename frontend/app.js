@@ -46,7 +46,7 @@ function renderWorld(world){
  const walkingNow=world.residents.filter(p=>p.is_moving).length;
  $("mapLiveText").textContent=world.running?("WORLD LIVE · "+walkingNow+" RESIDENTS MOVING"):"WORLD SIMULATION PAUSED";
  $("connectionStatus").textContent="SERVER CONNECTED · "+(connected?"OLLAMA READY":"OLLAMA NOT READY");
- $("directoryCount").textContent=world.residents.length;
+ $("directoryCount").textContent=m.population??world.residents.length;
  renderMap();renderDistricts();renderDirectory();renderResident();
 }
 function projectPoint(x,y,z=0){
@@ -504,7 +504,7 @@ canvas.addEventListener("click",e=>{
  if(state.dragMoved){state.dragMoved=false;return;}
  if(!state.world)return;const rect=canvas.getBoundingClientRect();const px=(e.clientX-rect.left)*1200/rect.width,py=(e.clientY-rect.top)*760/rect.height;
  let nearest=24,match=null;
- for(const p of state.world.residents){const visual=state.visualPositions[String(p.id)]||{x:(p.position||[0,0])[0],y:(p.position||[0,0])[1]},projected=projectPoint(visual.x,visual.y),d=Math.hypot(projected[0]-px,projected[1]-py);if(d<nearest){nearest=d;match=p;}}
+ for(const p of state.world.residents){if(p.life_status==="deceased")continue;const visual=state.visualPositions[String(p.id)]||{x:(p.position||[0,0])[0],y:(p.position||[0,0])[1]},projected=projectPoint(visual.x,visual.y),d=Math.hypot(projected[0]-px,projected[1]-py);if(d<nearest){nearest=d;match=p;}}
  if(match){state.selected=match.id;state.followId=match.id;renderResident();renderDirectory();renderMap();}
 });
 $("chatModal").hidden=true;

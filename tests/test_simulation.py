@@ -418,3 +418,70 @@ def test_agent_turn_applies_result_to_latest_resident_state(city,monkeypatch):
     assert latest["last_decision"]["action"]=="rest"
 
 
+
+def test_case_journal_migration_preserves_old_cases_and_adds_timeline(city):
+    people = city.load_people(city.connect_db())
+    with city.connect_db() as conn:
+        conn.execute(
+            "INSERT INTO legal_cases(created_day,opened_tick,suspect_id,victim_id,officer_id,lawyer_id,judge_id,offense,district,stolen_amount,evidence,investigation_steps,status,next_tick) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (1,0,1,2,3,4,5,"Theft","Market Square",65,22,0,"investigating",15),
+        )
+        city.migrate_case_journal(conn)
+        case_id = conn.execute("SELECT id FROM legal_cases").fetchone()[0]
+        journal = conn.execute("SELECT COUNT(*) FROM case_timeline WHERE case_id=?", (case_id,)).fetchone()[0]
+        detail = conn.execute("SELECT motive FROM case_details WHERE case_id=?", (case_id,)).fetchone()[0]
+    assert all(p.get("life_status") == "alive" for p in people)
+    assert journal == 1
+    assert "financial gain" in detail.lower()
+
+
+def test_case_detail_endpoint_returns_people_and_investigation_timeline(city):
+    with city.connect_db() as conn:
+        cursor = conn.execute(
+            "INSERT INTO legal_cases(created_day,opened_tick,suspect_id,victim_id,officer_id,lawyer_id,judge_id,offense,district,stolen_amount,evidence,investigation_steps,status,next_tick) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (1,60,1,2,3,4,5,"Theft","Market Square",80,60,2,"trial",75),
+        )
+        case_id = int(cursor.lastrowid)
+        conn.execute(
+            "INSERT INTO case_details(case_id,incident_summary,motive,suspect_context,victim_impact,witness_ids) VALUES(?,?,?,?,?,?)",
+            (case_id,"A reported theft.","Possible financial gain.","The suspect was nearby.","Money was lost.","[6,7]"),
+        )
+        city.record_case_event(conn,case_id,"OPENED","Investigation opened","Officer assigned and evidence review started.")
+        conn.commit()
+    result = asyncio.run(city.case_detail(case_id))
+    assert result["people"]["suspect"]["name"] == city.get_person(1)["name"]
+    assert result["people"]["victim"]["name"] == city.get_person(2)["name"]
+    assert len(result["people"]["witnesses"]) == 2
+    assert result["timeline"][0]["headline"] == "Investigation opened"
+
+
+def test_homicide_reduces_living_population_and_preserves_victim_record(city, monkeypatch):
+    people = city.load_people(city.connect_db())
+    suspect = next(p for p in people if p.get("underworld_role"))
+    victim = next(p for p in people if p["id"] != suspect["id"])
+    officer = next(p for p in people if p.get("job") == "Police officer")
+    lawyer = next(p for p in people if p.get("job") == "Lawyer")
+    judge = next(p for p in people if p.get("job") == "Judge")
+    for person in people:
+        person["position"] = [1000, 700]
+        person["destination"] = [1000, 700]
+    suspect.update(position=[500, 350], state="social", crime_cooldown_tick=0, case_open=False)
+    victim.update(position=[505, 350], state="social", case_open=False)
+    city.world["tick_count"] = 60
+    monkeypatch.setattr(city.rng, "choices", lambda *args, **kwargs: ["Murder"])
+    with city.connect_db() as conn:
+        conn.execute(
+            "INSERT INTO legal_cases(created_day,opened_tick,suspect_id,victim_id,officer_id,lawyer_id,judge_id,offense,district,stolen_amount,evidence,investigation_steps,status,next_tick) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (1,0,1,2,3,4,5,"Theft","Market Square",1,1,0,"closed",99999),
+        )
+        for person in people:
+            city.save_person(conn, person)
+        city.advance_justice(conn, people)
+        case=conn.execute("SELECT * FROM legal_cases WHERE offense='Murder' ORDER BY id DESC LIMIT 1").fetchone()
+    assert case is not None
+    saved_victim = city.get_person(victim["id"])
+    assert saved_victim["life_status"] == "deceased"
+    assert city.society_summary()["population"] == 249
+    assert city.society_summary()["deceased"] == 1
+    assert saved_victim["death_case_id"] == case["id"]
+
