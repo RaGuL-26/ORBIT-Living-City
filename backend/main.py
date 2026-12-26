@@ -65,6 +65,7 @@ social_conversation_running = False
 preflight_lock = asyncio.Lock()
 world: dict[str, Any] = {"day": 1, "minute": 420, "running": True, "speed": 1, "tick_count": 0, "ai_cursor": 0, "ai_decisions": 0, "life_year": 1, "last_ai_error": None, "model_available": False, "model_inference_ready": False, "provider_checked_at": 0.0, "preflight_checked_at": 0.0, "preflight_error": None}
 worker_task: asyncio.Task | None = None
+preflight_retry_task: asyncio.Task | None = None
 rng = random.Random(20261226)
 
 
@@ -610,7 +611,7 @@ async def refresh_ollama_status() -> bool:
             world["last_ai_error"] = f"No Ollama models found. Run: ollama pull {OLLAMA_MODEL}"
         if first_check or available != previous_available:
             status = "ONLINE" if available else "OFFLINE"
-            message = f"{OLLAMA_MODEL} is ready on the local Ollama service." if available else (world.get("last_ai_error") or "Local model unavailable.")
+            message = f"{OLLAMA_MODEL} is installed; waiting for a successful /api/chat inference probe." if available else (world.get("last_ai_error") or "Local model unavailable.")
             add_agent_log("OLLAMA", status, message)
         return available
     except Exception:
@@ -1565,12 +1566,13 @@ def advance_world() -> list[int]:
 
 
 async def simulation_loop() -> None:
-    global social_conversation_running
+    global social_conversation_running, preflight_retry_task
     while True:
         await asyncio.sleep(TICK_SECONDS)
         if not world["running"]:continue
         if not ai_is_enabled() and time.time()-world.get("preflight_checked_at",0.0)>30:
-            await run_ollama_preflight("automatic retry")
+            if preflight_retry_task is None or preflight_retry_task.done():
+                preflight_retry_task=track_background_task(run_ollama_preflight("automatic retry"))
         elif time.time()-world.get("provider_checked_at",0.0)>30:
             await refresh_ollama_status()
         async with world_lock:
@@ -1615,6 +1617,7 @@ async def lifespan(app: FastAPI):
     for task in list(background_tasks):task.cancel()
     if background_tasks:await asyncio.gather(*background_tasks,return_exceptions=True)
     background_tasks.clear();pending_agent_turns.clear()
+    preflight_retry_task=None
 
 
 app = FastAPI(title="ORBIT Living City API", version="0.2.0", lifespan=lifespan)
