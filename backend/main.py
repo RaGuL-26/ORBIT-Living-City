@@ -747,7 +747,7 @@ async def call_resident_brain(p: dict[str, Any], people: list[dict[str, Any]]) -
     x, y = p.get("position", [0, 0])
     nearby = [
         {"id": q["id"], "name": q["name"], "job": q.get("job"), "state": q["state"], "known": str(q["id"]) in p.get("relationships", {}), "relationship": (p.get("relationships",{}).get(str(q["id"]),{}) or {}).get("label","stranger"), "trust": (p.get("relationships",{}).get(str(q["id"]),{}) or {}).get("trust",0)}
-        for q in people if q["id"] != p["id"] and q["state"] != "detained"
+        for q in people if q["id"] != p["id"] and q.get("life_status","alive")!="deceased" and q["state"] != "detained"
         and abs(q.get("position", [9999, 9999])[0] - x) + abs(q.get("position", [9999, 9999])[1] - y) < 120
     ][:8]
     output = await generate_model_text(
@@ -763,14 +763,17 @@ async def execute_agent_turn(person_id: int) -> bool:
     with connect_db() as conn:
         snapshot=load_people(conn)
     original=next((person for person in snapshot if int(person["id"])==int(person_id)),None)
-    if not original:return False
+    if not original or original.get("life_status","alive")=="deceased":return False
     add_agent_log("MODEL","REQUEST",f"{original['name']} is considering their next move.",resident_id=original["id"],resident_name=original["name"])
+    in_flight_model_requests.add(int(person_id))
     try:
         decision=await call_resident_brain(original,snapshot)
     except Exception as exc:
         world["last_ai_error"]=str(exc)[:240]
         add_agent_log("MODEL","ERROR",f"Decision for {original['name']} failed: {str(exc)[:300]}",resident_id=original["id"],resident_name=original["name"])
         return False
+    finally:
+        in_flight_model_requests.discard(int(person_id))
 
     # Ollama may take seconds. Never write back the old movement/needs snapshot it saw.
     # Wait only for the short state-application section, not for model inference.
@@ -779,7 +782,7 @@ async def execute_agent_turn(person_id: int) -> bool:
             current_people=load_people(conn)
             by_id={int(person["id"]):person for person in current_people}
             p=by_id.get(int(person_id))
-            if not p:return False
+            if not p or p.get("life_status","alive")=="deceased":return False
             action=decision["action"]
             p["goal"]=decision["goal"]
             p["life_goal"]=decision["life_goal"] or p.get("life_goal") or default_life_goal(p)
@@ -1578,31 +1581,43 @@ async def get_agent_logs(limit: int = 150, category: str | None = None):
         totals = conn.execute(
             "SELECT COUNT(*) AS total, "
             "SUM(CASE WHEN category='MODEL' AND status='REQUEST' THEN 1 ELSE 0 END) AS requests, "
-            "SUM(CASE WHEN category='DECISION' THEN 1 ELSE 0 END) AS decisions, "
-            "SUM(CASE WHEN category='CHAT' THEN 1 ELSE 0 END) AS chats, "
-            "SUM(CASE WHEN status='ERROR' THEN 1 ELSE 0 END) AS errors "
+            "SUM(CASE WHEN category='DECISION' AND status='SUCCESS' THEN 1 ELSE 0 END) AS decisions, "
+            "SUM(CASE WHEN category='CHAT' AND status='SUCCESS' THEN 1 ELSE 0 END) AS chats, "
+            "SUM(CASE WHEN status='ERROR' THEN 1 ELSE 0 END) AS errors, "
+            "SUM(CASE WHEN category='MODEL' AND status='ERROR' THEN 1 ELSE 0 END) AS model_errors "
             "FROM agent_logs"
         ).fetchone()
+        latest_error=conn.execute(
+            "SELECT created_at,message FROM agent_logs WHERE category='MODEL' AND status='ERROR' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        conversation_count=conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
     items = [dict(row) for row in rows]
-    items.extend({
-        "id": "city-" + str(row["id"]),
-        "created_at": row["created_at"],
-        "category": "CITY",
-        "status": "EVENT",
-        "resident_id": None,
-        "resident_name": None,
-        "message": row["message"],
-        "detail": None,
-    } for row in city_rows)
-    items.sort(key=lambda item: item["created_at"], reverse=True)
-    items = items[:limit]
+    for item in items:
+        match=re.search(r"(?:case|investigation)\s*#(\d+)",str(item.get("message",""))+" "+str(item.get("detail","")),re.I)
+        item["case_id"]=int(match.group(1)) if match else None
+    for row in city_rows:
+        match=re.search(r"(?:case|investigation)\s*#(\d+)",str(row["message"]),re.I)
+        items.append({
+            "id":"city-"+str(row["id"]),"created_at":row["created_at"],"category":"CITY","status":"EVENT",
+            "resident_id":None,"resident_name":None,"message":row["message"],"detail":None,
+            "case_id":int(match.group(1)) if match else None,
+        })
+    items.sort(key=lambda item:item["created_at"],reverse=True)
+    items=items[:limit]
+    requests=int(totals["requests"] or 0)
+    decisions=int(totals["decisions"] or 0)
+    model_errors=int(totals["model_errors"] or 0)
+    unresolved=max(0,requests-decisions-model_errors)
     return {
-        "items": items,
-        "summary": {**{key: int(totals[key] or 0) for key in ("total", "requests", "decisions", "chats", "errors")},
-                    "total": int(totals["total"] or 0) + int(city_total)},
-        "model": OLLAMA_MODEL, "enabled": ai_is_enabled(), "detail": world.get("last_ai_error"),
-        "ai_decisions": world["ai_decisions"], "tick_count": world["tick_count"],
-        "conversation_count": conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0],
+        "items":items,
+        "summary":{**{key:int(totals[key] or 0) for key in ("total","requests","decisions","chats","errors","model_errors")},
+                   "total":int(totals["total"] or 0)+int(city_total),
+                   "active_model_requests":len(in_flight_model_requests),
+                   "unresolved_model_requests":unresolved},
+        "model":OLLAMA_MODEL,"enabled":ai_is_enabled(),"detail":world.get("last_ai_error"),
+        "last_model_error":dict(latest_error) if latest_error else None,
+        "ai_decisions":world["ai_decisions"],"tick_count":world["tick_count"],
+        "conversation_count":int(conversation_count),
     }
 
 
@@ -1613,6 +1628,42 @@ async def get_society():
             "SELECT id,created_day,suspect_id,victim_id,officer_id,lawyer_id,judge_id,offense,district,stolen_amount,evidence,status,outcome,sentence_days FROM legal_cases ORDER BY id DESC LIMIT 25"
         ).fetchall()]
     return {"life_year":world["life_year"],"summary":society_summary(),"recent_cases":cases}
+
+
+@app.get("/api/cases/{case_id}")
+async def case_detail(case_id: int):
+    with connect_db() as conn:
+        row=conn.execute("SELECT * FROM legal_cases WHERE id=?",(case_id,)).fetchone()
+        if not row:raise HTTPException(404,"Case not found")
+        case=dict(row)
+        detail_row=conn.execute("SELECT * FROM case_details WHERE case_id=?",(case_id,)).fetchone()
+        timeline=[dict(item) for item in conn.execute(
+            "SELECT created_at,world_day,world_time,kind,headline,detail FROM case_timeline WHERE case_id=? ORDER BY id",
+            (case_id,),
+        ).fetchall()]
+        people={int(p["id"]):p for p in load_people(conn)}
+    details=dict(detail_row) if detail_row else {}
+    try:witness_ids=[int(value) for value in json.loads(details.get("witness_ids","[]"))]
+    except (TypeError,ValueError):witness_ids=[]
+    def person_card(person_id: int | None):
+        if person_id is None:return None
+        person=people.get(int(person_id))
+        if not person:return {"id":int(person_id),"name":"Unknown resident","job":"Unknown","age":None,"life_status":"unknown"}
+        return {"id":int(person["id"]),"name":person["name"],"age":person.get("age"),"job":person.get("job"),
+                "district":person.get("district"),"life_status":person.get("life_status","alive"),
+                "death_day":person.get("death_day")}
+    return {
+        "case":case,
+        "details":{"incident_summary":details.get("incident_summary",f"{case['offense']} reported in {case['district']}."),
+                   "motive":details.get("motive","Motive not established."),
+                   "suspect_context":details.get("suspect_context","The named person is a suspect, not proven guilty."),
+                   "victim_impact":details.get("victim_impact","Victim impact not recorded."),
+                   "witness_count":len(witness_ids)},
+        "people":{"suspect":person_card(case["suspect_id"]),"victim":person_card(case["victim_id"]),
+                  "officer":person_card(case["officer_id"]),"lawyer":person_card(case["lawyer_id"]),
+                  "judge":person_card(case["judge_id"]),"witnesses":[person_card(value) for value in witness_ids]},
+        "timeline":timeline,
+    }
 
 
 @app.get("/api/conversations")
