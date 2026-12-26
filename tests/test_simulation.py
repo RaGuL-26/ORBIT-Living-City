@@ -282,3 +282,77 @@ def test_social_engine_includes_personality_and_memories_in_prompt(city):
     assert "considering a move" in prompt
     assert "A new cafe opened" in prompt
     assert "no fixed conversation categories" in prompt.lower()
+
+
+def test_life_society_migration_assigns_roles_and_life_metadata(city):
+    people=city.load_people(city.connect_db())
+    assert len(people)==250
+    assert sum(p.get("job")=="Police officer" for p in people)>=4
+    assert sum(p.get("job")=="Lawyer" for p in people)>=3
+    assert sum(p.get("job")=="Judge" for p in people)>=1
+    assert sum(bool(p.get("underworld_role")) for p in people)>=8
+    assert all("life_stage" in p and "children_ids" in p for p in people)
+
+
+def test_advance_life_year_ages_and_promotes_a_child(city):
+    people=city.load_people(city.connect_db())
+    person=people[0];person.update(age=4,job="Child",life_stage="child")
+    with city.connect_db() as conn:
+        city.save_person(conn,person)
+        births=city.advance_life_year(conn,people)
+        meta=dict(conn.execute("SELECT key,value FROM world_meta").fetchall())
+    updated=city.get_person(person["id"])
+    assert updated["age"]==5 and updated["job"]=="Student"
+    assert city.world["life_year"]==2 and births==0
+    assert meta["life_year"]=="2"
+
+
+def test_birth_adds_child_and_links_both_parents(city):
+    a=city.get_person(1);b=city.get_person(2)
+    a.update(partner_id=2,marriage_status="married",family_plan="open",pregnant_until_year=2,pregnancy_partner_id=2)
+    b.update(partner_id=1,marriage_status="married",family_plan="open")
+    with city.connect_db() as conn:
+        city.save_person(conn,a);city.save_person(conn,b)
+        people=city.load_people(conn);city.advance_life_year(conn,people)
+    child=city.load_people(city.connect_db())[-1]
+    assert child["age"]==0 and set(child["parent_ids"])=={1,2}
+    assert child["id"] in city.get_person(1)["children_ids"]
+    assert child["id"] in city.get_person(2)["children_ids"]
+
+
+def test_justice_creates_case_with_police_lawyer_judge(city):
+    people=city.load_people(city.connect_db())
+    thief=next(p for p in people if p.get("underworld_role"))
+    victim=next(p for p in people if p["id"]!=thief["id"])
+    thief.update(position=[500,350],state="social",crime_cooldown_tick=0)
+    victim.update(position=[505,350],state="social",money=500)
+    city.world["tick_count"]=60
+    with city.connect_db() as conn:
+        for p in people:city.save_person(conn,p)
+        city.advance_justice(conn,people)
+        case=conn.execute("SELECT * FROM legal_cases ORDER BY id DESC LIMIT 1").fetchone()
+    assert case is not None and case["status"]=="investigating"
+    assert case["officer_id"] and case["lawyer_id"] and case["judge_id"]
+    assert city.get_person(victim["id"])["money"]<500
+
+
+def test_social_exchange_can_progress_dating_couple_to_marriage(city,monkeypatch):
+    a=city.get_person(1);b=city.get_person(2)
+    a.update(state="social",position=[500,350],partner_id=2,marriage_status="dating",relationship_score=81)
+    b.update(state="social",position=[510,350],partner_id=1,marriage_status="dating",relationship_score=81)
+    a.setdefault("relationships",{})["2"]={"label":"dating","trust":90,"history":[]}
+    b.setdefault("relationships",{})["1"]={"label":"dating","trust":90,"history":[]}
+    with city.connect_db() as conn:city.save_person(conn,a);city.save_person(conn,b);conn.commit()
+    raw=json.dumps({"topic":"Future plans","tone":"warm","lines":[
+        {"speaker_id":1,"text":"I feel ready for the next step."},{"speaker_id":2,"text":"I do too."},
+        {"speaker_id":1,"text":"Let's do it."},{"speaker_id":2,"text":"I am happy we talked."}],
+        "a_trust_delta":3,"b_trust_delta":3,"a_happiness_delta":2,"b_happiness_delta":2,
+        "a_memory":"We talked about getting married.","b_memory":"We decided to get married.",
+        "outcome":"They chose to marry."})
+    async def fake_generate(*args,**kwargs):return raw
+    monkeypatch.setattr(city,"generate_model_text",fake_generate)
+    monkeypatch.setattr(city.rng,"random",lambda:0.0)
+    city.world["tick_count"]=120
+    assert asyncio.run(city.create_autonomous_conversation(1,2))
+    assert city.get_person(1)["marriage_status"]=="married"
+    assert city.get_person(2)["marriage_status"]=="married"

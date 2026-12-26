@@ -34,12 +34,13 @@ TICK_SECONDS = max(1, int(os.getenv("ORBIT_TICK_SECONDS", "3")))
 AI_INTERVAL_TICKS = max(1, int(os.getenv("ORBIT_AI_INTERVAL_TICKS", "7")))
 AI_DECISIONS_PER_TICK = max(1, min(10, int(os.getenv("ORBIT_DECISIONS_PER_TICK", "2"))))
 AI_CONCURRENCY = max(1, min(5, int(os.getenv("ORBIT_AI_CONCURRENCY", "2"))))
+WORLD_YEAR_DAYS = max(10, int(os.getenv("ORBIT_WORLD_YEAR_DAYS", "30")))
 SOCIAL_INTERVAL_TICKS = max(6, int(os.getenv("ORBIT_SOCIAL_INTERVAL_TICKS", "12")))
 SOCIAL_COOLDOWN_TICKS = max(12, int(os.getenv("ORBIT_SOCIAL_COOLDOWN_TICKS", "75")))
 
 FIRST_NAMES = ["Aarav", "Mira", "Kavin", "Ananya", "Ishaan", "Meera", "Arjun", "Nila", "Dev", "Tara", "Rohan", "Diya", "Vikram", "Aditi", "Sanjay", "Priya", "Naveen", "Keerthi", "Aditya", "Janani", "Rahul", "Ira", "Surya", "Lavanya", "Manoj", "Pooja", "Gautham", "Riya", "Ashwin", "Anu", "Kabir", "Sahana", "Varun", "Asha", "Pranav", "Leela"]
 LAST_NAMES = ["Sharma", "Iyer", "Kumar", "Rao", "Menon", "Patel", "Nair", "Reddy", "Das", "Kapoor", "Krishnan", "Thomas", "Bose", "Jain", "Pillai", "Singh", "Varma", "Gupta", "Fernandes", "Mohan", "Balan", "Mistry"]
-JOBS = ["Teacher", "Nurse", "Software engineer", "Shop owner", "Police officer", "Chef", "Driver", "Artist", "Accountant", "Mechanic", "Student", "Journalist", "Builder", "Designer", "Doctor", "Barista", "Electrician", "Lawyer", "Gardener", "Researcher"]
+JOBS = ["Teacher", "Nurse", "Software engineer", "Shop owner", "Police officer", "Chef", "Driver", "Artist", "Accountant", "Mechanic", "Student", "Journalist", "Builder", "Designer", "Doctor", "Barista", "Electrician", "Lawyer", "Gardener", "Researcher", "Judge", "Paramedic", "Firefighter", "Security guard"]
 DISTRICTS = ["Old Quarter", "Market Square", "Riverside", "Tech Park", "Garden Ward", "Harbour", "University Hill", "Central Ward"]
 BUILDINGS = [
     {"name": "Old Quarter", "x": 80, "y": 90, "w": 230, "h": 142},
@@ -48,12 +49,14 @@ BUILDINGS = [
     {"name": "University", "x": 90, "y": 425, "w": 245, "h": 150},
     {"name": "Hospital", "x": 420, "y": 445, "w": 215, "h": 130},
     {"name": "Botanic Garden", "x": 790, "y": 420, "w": 245, "h": 160},
+    {"name": "Police Headquarters", "x": 1055, "y": 72, "w": 110, "h": 132},
+    {"name": "Courthouse", "x": 1055, "y": 430, "w": 110, "h": 140},
 ]
 
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 db_lock = asyncio.Lock()
 world_lock = asyncio.Lock()
-world: dict[str, Any] = {"day": 1, "minute": 420, "running": True, "speed": 1, "tick_count": 0, "ai_cursor": 0, "ai_decisions": 0, "last_ai_error": None, "model_available": False, "provider_checked_at": 0.0}
+world: dict[str, Any] = {"day": 1, "minute": 420, "running": True, "speed": 1, "tick_count": 0, "ai_cursor": 0, "ai_decisions": 0, "life_year": 1, "last_ai_error": None, "model_available": False, "provider_checked_at": 0.0}
 worker_task: asyncio.Task | None = None
 rng = random.Random(20261226)
 
@@ -88,6 +91,15 @@ def db_init() -> None:
             outcome TEXT NOT NULL
         )""")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_conversations_people ON conversations(initiator_id,other_id,id DESC)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS legal_cases (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, created_day INTEGER NOT NULL, opened_tick INTEGER NOT NULL,
+            suspect_id INTEGER NOT NULL, victim_id INTEGER NOT NULL, officer_id INTEGER NOT NULL,
+            lawyer_id INTEGER NOT NULL, judge_id INTEGER NOT NULL, offense TEXT NOT NULL, district TEXT NOT NULL,
+            stolen_amount REAL NOT NULL DEFAULT 0, evidence INTEGER NOT NULL DEFAULT 0,
+            investigation_steps INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, next_tick INTEGER NOT NULL,
+            outcome TEXT, sentence_days INTEGER NOT NULL DEFAULT 0
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_legal_cases_active ON legal_cases(status,next_tick)")
         conn.execute("CREATE TABLE IF NOT EXISTS world_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         conn.commit()
     with connect_db() as conn:
@@ -102,8 +114,10 @@ def db_init() -> None:
         world["tick_count"] = int(meta.get("tick_count", 0))
         world["ai_cursor"] = int(meta.get("ai_cursor", 0))
         world["ai_decisions"] = int(meta.get("ai_decisions", 0))
+        world["life_year"] = int(meta.get("life_year", max(1,(world["day"]-1)//WORLD_YEAR_DAYS+1)))
         migrate_home_layout(conn)
         migrate_autonomous_social_life(conn)
+        migrate_life_society(conn)
         if conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0:
             add_event_db(conn, "CITY", "Welcome to Orbit. 250 residents have a home, a job and a life to build.")
 
@@ -162,6 +176,82 @@ def migrate_autonomous_social_life(conn: sqlite3.Connection) -> None:
         save_person(conn, person)
     conn.execute("INSERT INTO world_meta(key,value) VALUES('autonomous_social_v1','true') ON CONFLICT(key) DO UPDATE SET value='true'")
     conn.commit()
+
+
+def life_stage_for_age(age: int | float) -> str:
+    years=int(age or 0)
+    if years<2:return "infant"
+    if years<13:return "child"
+    if years<18:return "teen"
+    if years>=65:return "elder"
+    return "adult"
+
+
+def migrate_life_society(conn: sqlite3.Connection) -> None:
+    marker=conn.execute("SELECT value FROM world_meta WHERE key='life_society_v1'").fetchone()
+    if marker and marker[0]=="true":return
+    people=load_people(conn)
+    by_id={int(p["id"]):p for p in people}
+    for p in people:
+        p.setdefault("life_stage",life_stage_for_age(p.get("age",18)))
+        p.setdefault("children_ids",[]);p.setdefault("parent_ids",[])
+        p.setdefault("pregnant_until_year",None);p.setdefault("pregnancy_partner_id",None)
+        p.setdefault("family_plan","not_now")
+        p.setdefault("marriage_status","dating" if p.get("partner_id") else "single")
+        p.setdefault("relationship_score",55 if p.get("partner_id") else 0)
+        p.setdefault("marriage_day",None);p.setdefault("criminal_record",[])
+        p.setdefault("case_ids",[]);p.setdefault("underworld_role","")
+        p.setdefault("civic_role","");p.setdefault("case_open",False)
+        if p.get("job")=="Police officer":p["civic_role"]="police"
+        elif p.get("job")=="Lawyer":p["civic_role"]="lawyer"
+        elif p.get("job")=="Judge":p["civic_role"]="judge"
+    for p in people:
+        partner=by_id.get(int(p.get("partner_id") or -1))
+        if partner and int(partner.get("partner_id") or -1)==int(p["id"]):
+            if p["id"]<partner["id"]:
+                preference=rng.choice(["open","open","not_now","not_now"])
+                p["family_plan"]=partner["family_plan"]=preference
+            p.setdefault("relationships",{}).setdefault(str(partner["id"]),{"label":"partner","trust":55,"history":[]})["label"]="partner"
+        else:
+            p["partner_id"]=None;p["marriage_status"]="single";p["relationship_score"]=0
+    def ensure_role(job: str, minimum: int) -> None:
+        count=sum(p.get("job")==job for p in people)
+        candidates=[p for p in people if p.get("job") not in {"Police officer","Lawyer","Judge"}]
+        rng.shuffle(candidates)
+        for p in candidates[:max(0,minimum-count)]:
+            p["job"]=job
+            p["civic_role"]={"Police officer":"police","Lawyer":"lawyer","Judge":"judge"}.get(job,"")
+    ensure_role("Police officer",4)
+    ensure_role("Lawyer",4)
+    if not any(p.get("job")=="Judge" for p in people):
+        candidates=[p for p in people if p.get("job")=="Lawyer"]
+        if candidates:
+            judge=max(candidates,key=lambda p:int(p.get("age",18)))
+            judge["job"]="Judge";judge["civic_role"]="judge"
+    for p in people:
+        if p.get("job")=="Police officer":p["civic_role"]="police"
+        elif p.get("job")=="Lawyer":p["civic_role"]="lawyer"
+        elif p.get("job")=="Judge":p["civic_role"]="judge"
+    known=[p for p in people if p.get("underworld_role")]
+    candidates=sorted(
+        [p for p in people if p.get("job") not in {"Police officer","Lawyer","Judge"} and not p.get("underworld_role")],
+        key=lambda p:(float(p.get("money",0)),int(p["id"]))
+    )
+    for p in candidates[:max(0,8-len(known))]:p["underworld_role"]="pickpocket"
+    for p in people:save_person(conn,p)
+    conn.execute("INSERT INTO world_meta(key,value) VALUES('life_society_v1','true') ON CONFLICT(key) DO UPDATE SET value='true'")
+    conn.commit()
+
+
+def workplace_for(p: dict[str, Any]) -> dict[str, Any]:
+    job=p.get("job")
+    if job=="Police officer":return BUILDINGS[6]
+    if job in {"Lawyer","Judge"}:return BUILDINGS[7]
+    if job in {"Student","Teacher","Child"} or int(p.get("age",18))<18:return BUILDINGS[3]
+    if job in {"Nurse","Doctor","Paramedic"}:return BUILDINGS[4]
+    if job in {"Shop owner","Barista","Chef"}:return BUILDINGS[1]
+    if job=="Retired":return BUILDINGS[5]
+    return BUILDINGS[1+(int(p["id"])%2)]
 
 
 def seed_residents(conn: sqlite3.Connection) -> None:
@@ -235,6 +325,9 @@ def public_person(p: dict[str, Any], partner_names: dict[int, str] | None = None
     clean = dict(p)
     clean["partner_name"] = partner_name or "Not partnered"
     clean["memory_count"] = len(p.get("memories", []))
+    clean["life_stage"] = p.get("life_stage", life_stage_for_age(p.get("age",18)))
+    clean["children_count"] = len(p.get("children_ids", []))
+    clean["criminal_record_count"] = len(p.get("criminal_record", []))
     clean.pop("memories", None)
     clean.pop("personality", None)
     clean.pop("relationships", None)
@@ -248,7 +341,7 @@ def get_events(limit: int = 18) -> list[dict[str, str]]:
 
 
 def store_meta(conn: sqlite3.Connection) -> None:
-    for key in ("day", "minute", "running", "speed", "tick_count", "ai_cursor", "ai_decisions"):
+    for key in ("day", "minute", "running", "speed", "tick_count", "ai_cursor", "ai_decisions", "life_year"):
         conn.execute("INSERT INTO world_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(world[key]).lower() if isinstance(world[key], bool) else str(world[key])))
 
 
@@ -265,21 +358,29 @@ def set_destination(p: dict[str, Any], state: str, goal: str, destination: list[
 
 
 def routine(p: dict[str, Any]) -> None:
-    hour = world["minute"] // 60
-    if p.get("detained_until", 0) > world["day"]:
-        set_destination(p, "detained", "Held while the investigation is reviewed", [920, 300])
-    elif hour >= 23 or hour < 6:
-        set_destination(p, "sleep", "Sleeping at home", p["home"])
-    elif 6 <= hour < 8:
-        set_destination(p, "home", "Getting ready and having breakfast", p["home"])
-    elif 8 <= hour < 17:
-        b = BUILDINGS[3] if p["job"] == "Student" else BUILDINGS[1 + (p["id"] % 2)]
-        destination = [b["x"] + rng.randint(25, b["w"] - 25), b["y"] + rng.randint(35, b["h"] - 20)]
-        set_destination(p, "work", f"Commuting to work · {p['job']}", destination)
-    elif 17 <= hour < 21 and rng.random() < 0.72:
-        set_destination(p, "social", "Heading out to meet people in the neighbourhood", [rng.randint(300, 760), rng.randint(260, 430)])
+    hour=world["minute"]//60
+    if p.get("detained_until",0)>world["day"]:
+        set_destination(p,"detained","In custody while the case is resolved",[1100,300])
+    elif int(p.get("age",18))<2:
+        set_destination(p,"home","Staying close to family",p["home"])
+    elif hour>=23 or hour<6:
+        set_destination(p,"sleep","Sleeping at home",p["home"])
+    elif 6<=hour<8:
+        set_destination(p,"home","Getting ready for the day",p["home"])
+    elif 8<=hour<17:
+        building=workplace_for(p)
+        destination=[building["x"]+rng.randint(12,max(13,building["w"]-12)),building["y"]+rng.randint(22,max(23,building["h"]-12))]
+        if p.get("job")=="Police officer":goal="Patrolling the district and responding to calls"
+        elif p.get("job")=="Lawyer":goal="Reviewing cases and preparing a defence"
+        elif p.get("job")=="Judge":goal="Reviewing evidence and hearing cases"
+        elif int(p.get("age",18))<18:goal="At school · learning and meeting friends"
+        elif p.get("job")=="Retired":goal="Spending time in the garden and with family"
+        else:goal=f"Working as a {p.get('job','resident')}"
+        set_destination(p,"work",goal,destination)
+    elif 17<=hour<22 and rng.random()<.78:
+        set_destination(p,"social","Out in the neighbourhood · meeting people",[rng.randint(300,760),rng.randint(260,430)])
     else:
-        set_destination(p, "home", "Heading home to relax", p["home"])
+        set_destination(p,"home","Heading home to family and rest",p["home"])
 
 
 def advance_resident_movement(p: dict[str, Any]) -> None:
@@ -824,6 +925,165 @@ async def get_recent_conversations(limit: int = 12) -> list[dict[str, Any]]:
     return results
 
 
+def create_child(conn: sqlite3.Connection, parent_a: dict[str,Any], parent_b: dict[str,Any]) -> dict[str,Any]:
+    child_id=int(conn.execute("SELECT COALESCE(MAX(id),0)+1 FROM residents").fetchone()[0])
+    name=f"{rng.choice(FIRST_NAMES)} {parent_a['name'].split()[-1]}"
+    home=list(parent_a.get("home",[500,350]))
+    child={
+        "id":child_id,"name":name,"age":0,"job":"Child","district":parent_a.get("district","Central Ward"),
+        "family_id":int(parent_a.get("family_id",child_id)),"partner_id":None,"friend_ids":[],
+        "relationships":{},"memories":[],"state":"home","goal":"Growing up with family",
+        "position":list(home),"home":list(home),"destination":list(home),"happiness":rng.randint(65,95),
+        "energy":95,"stress":4,"trust":70,"money":0,"case_open":False,"detained_until":0,
+        "personality":{"openness":rng.choice(["curious","imaginative","cautious","adventurous"]),
+            "temperament":rng.choice(["patient","playful","sensitive","optimistic"]),
+            "social_style":rng.choice(["reserved","warm","outgoing"]),
+            "ambition":rng.choice(["family-first","creative","community-minded","career-focused"])},
+        "life_stage":"infant","children_ids":[],"parent_ids":[int(parent_a["id"]),int(parent_b["id"])],
+        "pregnant_until_year":None,"pregnancy_partner_id":None,"family_plan":"not_now",
+        "marriage_status":"single","relationship_score":0,"marriage_day":None,
+        "criminal_record":[],"case_ids":[],"underworld_role":"","civic_role":"",
+        "conversation_count":0,"last_conversation_tick":world["tick_count"],"last_conversation_topic":""
+    }
+    conn.execute("INSERT INTO residents(id,data) VALUES(?,?)",(child_id,json.dumps(child,ensure_ascii=False)))
+    for parent in (parent_a,parent_b):
+        parent.setdefault("children_ids",[]).append(child_id)
+        add_memory(parent,f"Our child {name} was born.")
+        save_person(conn,parent)
+    add_event_db(conn,"BIRTH",f"{parent_a['name']} and {parent_b['name']} welcomed {name} into their family.")
+    return child
+
+
+def advance_life_year(conn: sqlite3.Connection, people: list[dict[str,Any]]) -> int:
+    world["life_year"]=int(world.get("life_year",1))+1
+    by_id={int(p["id"]):p for p in people}
+    births=0
+    for p in list(people):
+        due=p.get("pregnant_until_year")
+        if due and int(due)<=world["life_year"]:
+            partner=by_id.get(int(p.get("pregnancy_partner_id") or -1))
+            if partner:
+                child=create_child(conn,p,partner)
+                people.append(child);by_id[int(child["id"])]=child;births+=1
+            p["pregnant_until_year"]=None;p["pregnancy_partner_id"]=None
+    for p in people:
+        p["age"]=int(p.get("age",0))+1
+        p["life_stage"]=life_stage_for_age(p["age"])
+        if p["age"]>=5 and p.get("job")=="Child":
+            p["job"]="Student";p["goal"]="Starting school and meeting friends"
+        elif p["age"]>=18 and p.get("job") in {"Child","Student"}:
+            p["job"]=rng.choice(["Teacher","Nurse","Software engineer","Shop owner","Chef","Driver","Artist","Accountant","Mechanic","Journalist","Builder","Designer","Barista","Electrician","Researcher"])
+            p["goal"]="Starting adult life and choosing a career"
+        elif p["age"]>=65 and p.get("job") not in {"Police officer","Lawyer","Judge","Retired"}:
+            p["job"]="Retired";p["goal"]="Enjoying retirement and spending time with family"
+        save_person(conn,p)
+    for p in people:
+        partner=by_id.get(int(p.get("partner_id") or -1))
+        if not partner or int(p["id"])>=int(partner["id"]):continue
+        if p.get("marriage_status")!="married" or partner.get("marriage_status")!="married":continue
+        if p.get("family_plan")!="open" or partner.get("family_plan")!="open":continue
+        if p.get("pregnant_until_year") or partner.get("pregnant_until_year"):continue
+        if not (20<=int(p.get("age",18))<=42 and 20<=int(partner.get("age",18))<=55):continue
+        if rng.random()<.12:
+            parent=p if rng.random()<.5 else partner
+            other=partner if parent is p else p
+            parent["pregnant_until_year"]=world["life_year"]+1
+            parent["pregnancy_partner_id"]=int(other["id"])
+            add_memory(parent,"I am expecting a child with my partner.")
+            save_person(conn,parent)
+            add_event_db(conn,"FAMILY",f"{parent['name']} and {other['name']} are expecting a child.")
+    add_event_db(conn,"YEAR",f"Orbit entered life year {world['life_year']}. Residents aged and families changed.")
+    store_meta(conn)
+    return births
+
+
+def advance_justice(conn: sqlite3.Connection, people: list[dict[str,Any]]) -> None:
+    by_id={int(p["id"]):p for p in people}
+    officers=[p for p in people if p.get("job")=="Police officer"]
+    lawyers=[p for p in people if p.get("job")=="Lawyer"]
+    judges=[p for p in people if p.get("job")=="Judge"]
+    if world["tick_count"]%60==0 and officers and lawyers and judges:
+        thieves=[p for p in people if p.get("underworld_role") and not p.get("case_open")
+                 and int(p.get("crime_cooldown_tick",0))<=world["tick_count"] and int(p.get("age",18))>=16]
+        rng.shuffle(thieves)
+        for suspect in thieves:
+            victims=[q for q in people if q["id"]!=suspect["id"] and not q.get("case_open")
+                     and q.get("state")!="detained" and float(q.get("money",0))>=50 and nearby_pair(suspect,q,260)]
+            if not victims:continue
+            victim=rng.choice(victims);amount=min(float(victim.get("money",0)),float(rng.randint(30,150)))
+            if amount<=0:continue
+            victim["money"]=max(0,float(victim.get("money",0))-amount)
+            suspect["money"]=float(suspect.get("money",0))+amount
+            suspect["case_open"]=victim["case_open"]=True
+            suspect["crime_cooldown_tick"]=world["tick_count"]+240
+            officer,lawyer,judge=rng.choice(officers),rng.choice(lawyers),rng.choice(judges)
+            cursor=conn.execute(
+                "INSERT INTO legal_cases(created_day,opened_tick,suspect_id,victim_id,officer_id,lawyer_id,judge_id,offense,district,stolen_amount,evidence,investigation_steps,status,next_tick) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (world["day"],world["tick_count"],suspect["id"],victim["id"],officer["id"],lawyer["id"],judge["id"],"Theft",victim.get("district","Central Ward"),amount,rng.randint(12,22),0,"investigating",world["tick_count"]+15)
+            )
+            case_id=int(cursor.lastrowid)
+            suspect.setdefault("case_ids",[]).append(case_id);victim.setdefault("case_ids",[]).append(case_id)
+            officer.setdefault("case_ids",[]).append(case_id)
+            for person in (suspect,victim,officer):save_person(conn,person)
+            add_event_db(conn,"CRIME",f"{suspect['name']} was reported for stealing ₹{amount:,.0f} from {victim['name']} in {victim.get('district','the city')}.")
+            add_event_db(conn,"POLICE",f"Officer {officer['name']} opened investigation #{case_id}.")
+            break
+    cases=conn.execute("SELECT * FROM legal_cases WHERE status IN ('investigating','trial') AND next_tick<=? ORDER BY id",(world["tick_count"],)).fetchall()
+    for case in cases:
+        suspect=by_id.get(int(case["suspect_id"]));victim=by_id.get(int(case["victim_id"]))
+        officer=by_id.get(int(case["officer_id"]));lawyer=by_id.get(int(case["lawyer_id"]));judge=by_id.get(int(case["judge_id"]))
+        if not suspect or not victim:continue
+        if case["status"]=="investigating":
+            evidence=min(100,int(case["evidence"])+rng.randint(22,34))
+            steps=int(case["investigation_steps"])+1
+            if steps>=2 and evidence>=50:
+                suspect["detained_until"]=world["day"]+3
+                suspect["state"]="detained";suspect["goal"]="Arrested after police gathered evidence; awaiting a hearing"
+                conn.execute("UPDATE legal_cases SET evidence=?,investigation_steps=?,status='trial',next_tick=? WHERE id=?",(evidence,steps,world["tick_count"]+15,case["id"]))
+                add_event_db(conn,"ARREST",f"Officer {officer['name'] if officer else 'Police'} arrested {suspect['name']} after investigation #{case['id']}.")
+            elif steps>=3:
+                suspect["case_open"]=False;victim["case_open"]=False
+                conn.execute("UPDATE legal_cases SET evidence=?,investigation_steps=?,status='closed',outcome='insufficient evidence' WHERE id=?",(evidence,steps,case["id"]))
+                add_event_db(conn,"CASE CLOSED",f"Case #{case['id']} against {suspect['name']} was closed for insufficient evidence.")
+            else:
+                conn.execute("UPDATE legal_cases SET evidence=?,investigation_steps=?,next_tick=? WHERE id=?",(evidence,steps,world["tick_count"]+15,case["id"]))
+                add_event_db(conn,"INVESTIGATION",f"Officer {officer['name'] if officer else 'Police'} gathered evidence in case #{case['id']}.")
+            save_person(conn,suspect);save_person(conn,victim)
+        elif case["status"]=="trial":
+            evidence=int(case["evidence"])
+            if lawyer and rng.random()<.22:evidence=max(0,evidence-rng.randint(8,18))
+            convicted=evidence>=55 and rng.random()<.78
+            if convicted:
+                sentence=rng.randint(2,6)
+                suspect["detained_until"]=world["day"]+sentence
+                suspect["state"]="detained";suspect["goal"]="Serving a sentence after the court found me guilty"
+                suspect.setdefault("criminal_record",[]).append({"case_id":int(case["id"]),"offense":case["offense"],"outcome":"guilty","day":world["day"]})
+                conn.execute("UPDATE legal_cases SET evidence=?,status='convicted',outcome='guilty',sentence_days=? WHERE id=?",(evidence,sentence,case["id"]))
+                add_event_db(conn,"COURT",f"Judge {judge['name'] if judge else 'the court'} convicted {suspect['name']}. Lawyer {lawyer['name'] if lawyer else 'defence counsel'} represented the accused; sentence: {sentence} days.")
+            else:
+                suspect["detained_until"]=0;suspect["state"]="home";suspect["goal"]="Released after the court found insufficient proof"
+                suspect.setdefault("criminal_record",[]).append({"case_id":int(case["id"]),"offense":case["offense"],"outcome":"acquitted","day":world["day"]})
+                conn.execute("UPDATE legal_cases SET evidence=?,status='acquitted',outcome='not proven' WHERE id=?",(evidence,case["id"]))
+                add_event_db(conn,"COURT",f"Judge {judge['name'] if judge else 'the court'} acquitted {suspect['name']} in case #{case['id']}.")
+            suspect["case_open"]=False;victim["case_open"]=False
+            save_person(conn,suspect);save_person(conn,victim)
+
+
+def society_summary() -> dict[str,int]:
+    with connect_db() as conn:
+        people=load_people(conn)
+        active=conn.execute("SELECT COUNT(*) FROM legal_cases WHERE status IN ('investigating','trial')").fetchone()[0]
+        convicted=conn.execute("SELECT COUNT(*) FROM legal_cases WHERE status='convicted'").fetchone()[0]
+    return {"population":len(people),"children":sum(int(p.get("age",18))<18 for p in people),
+        "dating":sum(p.get("marriage_status")=="dating" for p in people)//2,
+        "married":sum(p.get("marriage_status")=="married" for p in people)//2,
+        "police":sum(p.get("job")=="Police officer" for p in people),
+        "lawyers":sum(p.get("job")=="Lawyer" for p in people),
+        "judges":sum(p.get("job")=="Judge" for p in people),
+        "thieves":sum(bool(p.get("underworld_role")) for p in people),
+        "active_cases":int(active),"convictions":int(convicted)}
+
+
 def advance_world() -> list[int]:
     """Advance movement and needs frequently; schedule AI on its own slower cadence."""
     old_day = world["day"]
@@ -835,8 +1095,13 @@ def advance_world() -> list[int]:
         world["day"] += 1
     new_hour = world["minute"] // 60
     hour_changed = old_day != world["day"] or old_hour != new_hour
+    year_boundary = old_day != world["day"] and world["day"] % WORLD_YEAR_DAYS == 0
+    if year_boundary:
+        world["life_year"] = int(world.get("life_year",1)) + 1
     with connect_db() as conn:
         people = load_people(conn)
+        if year_boundary:
+            advance_life_year(conn,people)
         for p in people:
             if hour_changed or not p.get("state"):
                 routine(p)
@@ -857,6 +1122,7 @@ def advance_world() -> list[int]:
             p["happiness"] = max(0, min(100, p["happiness"] + (0.01 if p["state"] == "social" else 0)))
             save_person(conn, p)
 
+        advance_justice(conn,people)
         selected: list[int] = []
         if world["tick_count"] % AI_INTERVAL_TICKS == 0:
             start = world["ai_cursor"] % len(people)
@@ -959,6 +1225,8 @@ async def get_state():
                     "residents_with_memories": memory_count},
         "residents": [public_person(p, partner_names) for p in people],
         "events": get_events(18),
+        "life_year": world["life_year"],
+        "society": society_summary(),
     }
 
 
@@ -1015,6 +1283,15 @@ async def get_agent_logs(limit: int = 150, category: str | None = None):
         "ai_decisions": world["ai_decisions"], "tick_count": world["tick_count"],
         "conversation_count": conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0],
     }
+
+
+@app.get("/api/society")
+async def get_society():
+    with connect_db() as conn:
+        cases=[dict(row) for row in conn.execute(
+            "SELECT id,created_day,suspect_id,victim_id,officer_id,lawyer_id,judge_id,offense,district,stolen_amount,evidence,status,outcome,sentence_days FROM legal_cases ORDER BY id DESC LIMIT 25"
+        ).fetchall()]
+    return {"life_year":world["life_year"],"summary":society_summary(),"recent_cases":cases}
 
 
 @app.get("/api/conversations")
