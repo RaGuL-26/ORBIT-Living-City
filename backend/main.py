@@ -974,11 +974,11 @@ async def get_agent_logs(limit: int = 150, category: str | None = None):
         if not category or category.upper() in {"ALL", "CITY"}:
             city_rows = conn.execute(
                 "SELECT id, created_at, kind, message FROM events "
-                "WHERE kind NOT IN ('AI THOUGHT', 'CONVERSATION') ORDER BY id DESC LIMIT ?",
+                "WHERE kind NOT IN ('AI THOUGHT', 'CONVERSATION', 'SOCIAL') ORDER BY id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
         city_total = conn.execute(
-            "SELECT COUNT(*) FROM events WHERE kind NOT IN ('AI THOUGHT', 'CONVERSATION')"
+            "SELECT COUNT(*) FROM events WHERE kind NOT IN ('AI THOUGHT', 'CONVERSATION', 'SOCIAL')"
         ).fetchone()[0]
         totals = conn.execute(
             "SELECT COUNT(*) AS total, "
