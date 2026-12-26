@@ -595,6 +595,12 @@ async def execute_agent_turn(person_id: int) -> bool:
     return True
 
 
+def nearby_pair(a: dict[str, Any], b: dict[str, Any], radius: float = 180) -> bool:
+    ax, ay = a.get("position", a.get("home", [0, 0]))
+    bx, by = b.get("position", b.get("home", [0, 0]))
+    return (float(ax) - float(bx)) ** 2 + (float(ay) - float(by)) ** 2 <= radius ** 2
+
+
 def _relationship_context(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     left = (a.get("relationships") or {}).get(str(b["id"]), {})
     right = (b.get("relationships") or {}).get(str(a["id"]), {})
