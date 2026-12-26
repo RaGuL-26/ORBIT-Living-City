@@ -34,6 +34,8 @@ TICK_SECONDS = max(1, int(os.getenv("ORBIT_TICK_SECONDS", "3")))
 AI_INTERVAL_TICKS = max(1, int(os.getenv("ORBIT_AI_INTERVAL_TICKS", "7")))
 AI_DECISIONS_PER_TICK = max(1, min(10, int(os.getenv("ORBIT_DECISIONS_PER_TICK", "2"))))
 AI_CONCURRENCY = max(1, min(5, int(os.getenv("ORBIT_AI_CONCURRENCY", "2"))))
+SOCIAL_INTERVAL_TICKS = max(6, int(os.getenv("ORBIT_SOCIAL_INTERVAL_TICKS", "12")))
+SOCIAL_COOLDOWN_TICKS = max(12, int(os.getenv("ORBIT_SOCIAL_COOLDOWN_TICKS", "75")))
 
 FIRST_NAMES = ["Aarav", "Mira", "Kavin", "Ananya", "Ishaan", "Meera", "Arjun", "Nila", "Dev", "Tara", "Rohan", "Diya", "Vikram", "Aditi", "Sanjay", "Priya", "Naveen", "Keerthi", "Aditya", "Janani", "Rahul", "Ira", "Surya", "Lavanya", "Manoj", "Pooja", "Gautham", "Riya", "Ashwin", "Anu", "Kabir", "Sahana", "Varun", "Asha", "Pranav", "Leela"]
 LAST_NAMES = ["Sharma", "Iyer", "Kumar", "Rao", "Menon", "Patel", "Nair", "Reddy", "Das", "Kapoor", "Krishnan", "Thomas", "Bose", "Jain", "Pillai", "Singh", "Varma", "Gupta", "Fernandes", "Mohan", "Balan", "Mistry"]
@@ -72,6 +74,20 @@ def db_init() -> None:
             status TEXT NOT NULL, resident_id INTEGER, resident_name TEXT, message TEXT NOT NULL, detail TEXT
         )""")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_agent_logs_created ON agent_logs(id DESC)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS conversations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            world_day INTEGER NOT NULL,
+            world_time TEXT NOT NULL,
+            district TEXT NOT NULL,
+            initiator_id INTEGER NOT NULL,
+            other_id INTEGER NOT NULL,
+            topic TEXT NOT NULL,
+            tone TEXT NOT NULL,
+            transcript TEXT NOT NULL,
+            outcome TEXT NOT NULL
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_conversations_people ON conversations(initiator_id,other_id,id DESC)")
         conn.execute("CREATE TABLE IF NOT EXISTS world_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         conn.commit()
     with connect_db() as conn:
@@ -87,6 +103,7 @@ def db_init() -> None:
         world["ai_cursor"] = int(meta.get("ai_cursor", 0))
         world["ai_decisions"] = int(meta.get("ai_decisions", 0))
         migrate_home_layout(conn)
+        migrate_autonomous_social_life(conn)
         if conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0:
             add_event_db(conn, "CITY", "Welcome to Orbit. 250 residents have a home, a job and a life to build.")
 
@@ -124,6 +141,26 @@ def migrate_home_layout(conn: sqlite3.Connection) -> None:
                 person["position"] = new_home
             save_person(conn, person)
     conn.execute("INSERT INTO world_meta(key,value) VALUES('home_layout_v2','true') ON CONFLICT(key) DO UPDATE SET value='true'", ())
+    conn.commit()
+
+
+def migrate_autonomous_social_life(conn: sqlite3.Connection) -> None:
+    marker = conn.execute("SELECT value FROM world_meta WHERE key='autonomous_social_v1'").fetchone()
+    if marker and marker[0] == "true":
+        return
+    for person in load_people(conn):
+        style = (person.get("personality") or {}).get("social_style", "warm")
+        person.setdefault("conversation_count", 0)
+        person.setdefault("last_conversation_tick", -9999)
+        person.setdefault("conversation_style", {
+            "reserved": "chooses words carefully; observant and brief",
+            "warm": "kind, attentive and personal",
+            "outgoing": "expressive, playful and curious",
+            "selective": "witty, discerning and direct",
+        }.get(style, "natural and individual"))
+        person.setdefault("current_concerns", [])
+        save_person(conn, person)
+    conn.execute("INSERT INTO world_meta(key,value) VALUES('autonomous_social_v1','true') ON CONFLICT(key) DO UPDATE SET value='true'")
     conn.commit()
 
 
@@ -325,6 +362,7 @@ async def generate_model_text(
     *,
     json_mode: bool = False,
     max_output_tokens: int = 256,
+    temperature: float | None = None,
 ) -> str:
     """Generate a response from the locally running Ollama model."""
     payload: dict[str, Any] = {
@@ -336,7 +374,7 @@ async def generate_model_text(
         "stream": False,
         "think": False,
         "keep_alive": "10m",
-        "options": {"temperature": 0.2 if json_mode else 0.45, "num_predict": max_output_tokens},
+        "options": {"temperature": temperature if temperature is not None else (0.2 if json_mode else 0.45), "num_predict": max_output_tokens, "repeat_penalty": 1.12},
     }
     if json_mode:
         payload["format"] = "json"
@@ -557,6 +595,229 @@ async def execute_agent_turn(person_id: int) -> bool:
     return True
 
 
+def _relationship_context(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+    left = (a.get("relationships") or {}).get(str(b["id"]), {})
+    right = (b.get("relationships") or {}).get(str(a["id"]), {})
+    return {
+        "a_knows_b_as": left.get("label", "stranger"),
+        "a_trusts_b": int(left.get("trust", 35)),
+        "b_knows_a_as": right.get("label", "stranger"),
+        "b_trusts_a": int(right.get("trust", 35)),
+        "are_partners": a.get("partner_id") == b["id"] and b.get("partner_id") == a["id"],
+    }
+
+
+def build_social_exchange_prompt(a: dict[str, Any], b: dict[str, Any], recent: list[dict[str, Any]], city_context: list[str]) -> str:
+    def profile(p: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": p["id"], "name": p["name"], "age": p.get("age"),
+            "job": p.get("job"), "district": p.get("district"),
+            "personality": p.get("personality", {}),
+            "conversation_style": p.get("conversation_style", "natural"),
+            "ambition": (p.get("personality") or {}).get("ambition"),
+            "current_goal": p.get("goal"), "current_mood": p.get("mood", "steady"),
+            "happiness": p.get("happiness"), "stress": p.get("stress"),
+            "money": p.get("money"), "partner_id": p.get("partner_id"),
+            "recent_memories": (p.get("memories") or [])[-4:],
+            "current_concerns": (p.get("current_concerns") or [])[-3:],
+        }
+    return f"""Create a genuinely individual, natural conversation between two simulated people who have just crossed paths in their living city.
+This is not a scripted scene and there are no fixed conversation categories. Invent a topic from THEIR specific personalities, jobs, current goals, relationship, recent memories and the local context. It may be ordinary, funny, awkward, emotional, romantic, tense, practical, surprising or thoughtful. Do not force drama. Do not repeat a recent topic, opening line or conversational pattern.
+Both people have their own agency. They can disagree, misunderstand, change the subject, tease, ask questions, share news, decline an invitation, reveal a worry or end the conversation. Do not make them automatically agree. Never give either person knowledge they could not reasonably have.
+Give each person a distinct voice matching their personality. Avoid generic AI phrases, repetitive greetings and narrator exposition. Write dialogue that sounds like two real people, not summaries.
+Return one JSON object with these fields:
+topic: short specific topic label;
+tone: short description of the interaction;
+lines: 4 to 7 alternating dialogue objects, each with speaker_id (one of {a['id']} or {b['id']}) and text (a natural sentence, max 150 chars);
+a_trust_delta and b_trust_delta: integer from -4 to 4, reflecting how each person feels about the other after the exchange;
+a_happiness_delta and b_happiness_delta: integer from -3 to 3;
+a_memory and b_memory: a short first-person memory each person would personally remember, max 150 chars;
+outcome: a short description of what changed or what happens next, max 120 chars.
+Person A:
+{json.dumps(profile(a), ensure_ascii=False)}
+Person B:
+{json.dumps(profile(b), ensure_ascii=False)}
+How they currently see each other:
+{json.dumps(_relationship_context(a,b), ensure_ascii=False)}
+Recent conversations involving either person (avoid repeating them):
+{json.dumps(recent[-6:], ensure_ascii=False)}
+Recent public city context (only use if relevant):
+{json.dumps(city_context[-5:], ensure_ascii=False)}
+World time: day {world['day']}, {clock_text()}.
+The speakers are {a['name']} (ID {a['id']}) and {b['name']} (ID {b['id']}). Alternate speakers. Return JSON only."""
+
+
+def normalize_social_exchange(raw: str, a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+    data = parse_json_object(raw)
+    valid_ids = {int(a["id"]), int(b["id"])}
+    lines = data.get("lines")
+    if not isinstance(lines, list):
+        raise RuntimeError("The model returned no dialogue lines.")
+    normalized = []
+    previous_speaker = None
+    for line in lines:
+        if not isinstance(line, dict):
+            continue
+        try:
+            speaker_id = int(line.get("speaker_id"))
+        except (TypeError, ValueError):
+            continue
+        text = line.get("text")
+        if speaker_id not in valid_ids or not isinstance(text, str) or not text.strip():
+            continue
+        normalized.append({"speaker_id": speaker_id, "text": text.strip()[:150]})
+        previous_speaker = speaker_id
+    if len(normalized) < 4 or len({row["speaker_id"] for row in normalized}) < 2:
+        raise RuntimeError("The model did not produce a complete two-person conversation.")
+    result = {
+        "topic": str(data.get("topic") or "A conversation").strip()[:70],
+        "tone": str(data.get("tone") or "natural").strip()[:40],
+        "lines": normalized[:7],
+        "outcome": str(data.get("outcome") or "They went their separate ways with something to think about.").strip()[:120],
+    }
+    for prefix in ("a", "b"):
+        for suffix in ("trust_delta", "happiness_delta"):
+            key = f"{prefix}_{suffix}"
+            try:
+                value = int(data.get(key, 0))
+            except (TypeError, ValueError, OverflowError):
+                value = 0
+            result[key] = max(-4, min(4, value))
+        memory = data.get(f"{prefix}_memory")
+        result[f"{prefix}_memory"] = memory.strip()[:150] if isinstance(memory, str) else ""
+    return result
+
+
+async def create_autonomous_conversation(person_a_id: int, person_b_id: int) -> bool:
+    with connect_db() as conn:
+        people = load_people(conn)
+        by_id = {int(p["id"]): p for p in people}
+        a, b = by_id.get(int(person_a_id)), by_id.get(int(person_b_id))
+        if not a or not b or a["id"] == b["id"]:
+            return False
+        if a.get("state") != "social" or b.get("state") != "social":
+            return False
+        if not nearby_pair(a, b, 180):
+            return False
+        if world["tick_count"] - int(a.get("last_conversation_tick", -9999)) < SOCIAL_COOLDOWN_TICKS:
+            return False
+        if world["tick_count"] - int(b.get("last_conversation_tick", -9999)) < SOCIAL_COOLDOWN_TICKS:
+            return False
+        a["last_conversation_tick"] = world["tick_count"]
+        b["last_conversation_tick"] = world["tick_count"]
+        save_person(conn, a)
+        save_person(conn, b)
+        recent_rows = conn.execute(
+            "SELECT topic, tone, transcript FROM conversations WHERE initiator_id IN (?,?) OR other_id IN (?,?) ORDER BY id DESC LIMIT 6",
+            (a["id"], b["id"], a["id"], b["id"])
+        ).fetchall()
+        city_rows = conn.execute(
+            "SELECT kind, message FROM events WHERE kind NOT IN ('AI THOUGHT','CONVERSATION') ORDER BY id DESC LIMIT 5"
+        ).fetchall()
+        conn.commit()
+    recent = []
+    for row in recent_rows:
+        try:
+            transcript = json.loads(row["transcript"])
+        except (TypeError, ValueError):
+            transcript = []
+        recent.append({"topic": row["topic"], "tone": row["tone"], "transcript": transcript[-4:]})
+    city_context = [f"{row['kind']}: {row['message']}" for row in reversed(city_rows)]
+    initiator = a if rng.random() < .5 else b
+    other = b if initiator is a else a
+    add_agent_log("SOCIAL", "REQUEST", f"{initiator['name']} started talking with {other['name']}.", resident_id=initiator["id"], resident_name=initiator["name"])
+    try:
+        raw = await generate_model_text(
+            "You write natural, context-sensitive dialogue between two distinct people. Return valid JSON only.",
+            build_social_exchange_prompt(a, b, recent, city_context),
+            json_mode=True,
+            max_output_tokens=520,
+            temperature=0.72,
+        )
+        exchange = normalize_social_exchange(raw, a, b)
+    except Exception as exc:
+        with connect_db() as conn:
+            for person in (a, b):
+                person["last_conversation_tick"] = world["tick_count"] - SOCIAL_COOLDOWN_TICKS + 15
+                save_person(conn, person)
+            conn.commit()
+        add_agent_log("SOCIAL", "ERROR", f"Conversation between {a['name']} and {b['name']} failed: {str(exc)[:260]}", resident_id=initiator["id"], resident_name=initiator["name"])
+        return False
+
+    names = {int(a["id"]): a["name"], int(b["id"]): b["name"]}
+    transcript = [{"speaker": names[line["speaker_id"]], "speaker_id": line["speaker_id"], "text": line["text"]} for line in exchange["lines"]]
+    rendered = "\n".join(f"{line['speaker']}: {line['text']}" for line in transcript)
+    for person, prefix, other_person in ((a, "a", b), (b, "b", a)):
+        rel = person.setdefault("relationships", {}).setdefault(str(other_person["id"]), {"label": "acquaintance", "trust": 40, "history": []})
+        rel["trust"] = max(0, min(100, int(rel.get("trust", 40)) + exchange[f"{prefix}_trust_delta"]))
+        if rel["trust"] >= 70:
+            rel["label"] = "friend"
+            if int(other_person["id"]) not in person.setdefault("friend_ids", []):
+                person["friend_ids"].append(int(other_person["id"]))
+        elif rel["trust"] < 22 and rel.get("label") in {"friend", "acquaintance"}:
+            rel["label"] = "strained"
+        rel.setdefault("history", []).append({"day": world["day"], "event": exchange["topic"][:45]})
+        rel["history"] = rel["history"][-12:]
+        person["happiness"] = max(0, min(100, int(person.get("happiness", 50)) + exchange[f"{prefix}_happiness_delta"]))
+        own_memory = exchange[f"{prefix}_memory"] or f"I spoke with {other_person['name']} about {exchange['topic']}."
+        add_memory(person, own_memory)
+        person["conversation_count"] = int(person.get("conversation_count", 0)) + 1
+        person["last_conversation_topic"] = exchange["topic"]
+        person["last_conversation_outcome"] = exchange["outcome"]
+    with connect_db() as conn:
+        for person in (a, b):
+            save_person(conn, person)
+        conn.execute(
+            "INSERT INTO conversations(created_at,world_day,world_time,district,initiator_id,other_id,topic,tone,transcript,outcome) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (datetime.now(timezone.utc).isoformat(), world["day"], clock_text(), a.get("district", "City"), initiator["id"], other["id"],
+             exchange["topic"], exchange["tone"], json.dumps(transcript, ensure_ascii=False), exchange["outcome"])
+        )
+        add_event_db(conn, "SOCIAL", f"{a['name']} and {b['name']} talked about {exchange['topic']} in {a.get('district','the city')}.")
+        conn.commit()
+    add_agent_log(
+        "SOCIAL", "SUCCESS",
+        f"{a['name']} and {b['name']} had a conversation in {a.get('district','the city')}: {exchange['topic']}. {exchange['outcome']}",
+        resident_id=initiator["id"], resident_name=initiator["name"], detail=rendered
+    )
+    return True
+
+
+async def maybe_run_autonomous_conversation() -> bool:
+    if not ai_is_enabled() or world["tick_count"] % SOCIAL_INTERVAL_TICKS != 0:
+        return False
+    with connect_db() as conn:
+        people = load_people(conn)
+    candidates = [
+        p for p in people if int(p.get("age", 18)) >= 13 and p.get("state") == "social"
+        and world["tick_count"] - int(p.get("last_conversation_tick", -9999)) >= SOCIAL_COOLDOWN_TICKS
+    ]
+    rng.shuffle(candidates)
+    for person in candidates:
+        options = [
+            q for q in candidates if q["id"] != person["id"] and nearby_pair(person, q, 180)
+            and world["tick_count"] - int(q.get("last_conversation_tick", -9999)) >= SOCIAL_COOLDOWN_TICKS
+        ]
+        if options:
+            other = min(options, key=lambda q: (q["position"][0]-person["position"][0])**2 + (q["position"][1]-person["position"][1])**2)
+            return await create_autonomous_conversation(int(person["id"]), int(other["id"]))
+    return False
+
+
+async def get_recent_conversations(limit: int = 12) -> list[dict[str, Any]]:
+    with connect_db() as conn:
+        rows = conn.execute(
+            "SELECT id,created_at,world_day,world_time,district,initiator_id,other_id,topic,tone,transcript,outcome "
+            "FROM conversations ORDER BY id DESC LIMIT ?", (max(1,min(50,limit)),)
+        ).fetchall()
+    results=[]
+    for row in rows:
+        item=dict(row)
+        try:item["transcript"]=json.loads(item["transcript"])
+        except (TypeError,ValueError):item["transcript"]=[]
+        results.append(item)
+    return results
+
+
 def advance_world() -> list[int]:
     """Advance movement and needs frequently; schedule AI on its own slower cadence."""
     old_day = world["day"]
@@ -615,6 +876,8 @@ async def simulation_loop() -> None:
                 async with semaphore:
                     await execute_agent_turn(pid)
             await asyncio.gather(*(limited(pid) for pid in selected), return_exceptions=True)
+        if world["running"] and world["tick_count"] % SOCIAL_INTERVAL_TICKS == 0:
+            await maybe_run_autonomous_conversation()
         async with db_lock:
             with connect_db() as conn:
                 store_meta(conn)
@@ -744,7 +1007,13 @@ async def get_agent_logs(limit: int = 150, category: str | None = None):
                     "total": int(totals["total"] or 0) + int(city_total)},
         "model": OLLAMA_MODEL, "enabled": ai_is_enabled(), "detail": world.get("last_ai_error"),
         "ai_decisions": world["ai_decisions"], "tick_count": world["tick_count"],
+        "conversation_count": conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0],
     }
+
+
+@app.get("/api/conversations")
+async def conversations(limit: int = 12):
+    return {"items": await get_recent_conversations(limit)}
 
 
 @app.get("/api/residents/{person_id}")

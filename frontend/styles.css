@@ -154,3 +154,10 @@ h1{font-size:clamp(28px,3.1vw,42px);letter-spacing:-.065em}
  .feed-filter{padding:6px 8px;font-size:8px}
  .activity-header h2{font-size:15px}
 }
+
+
+/* Autonomous resident dialogue — show the actual exchange, not a generic activity label. */
+.feed-quote{white-space:pre-wrap;font-style:normal;line-height:1.65}
+.activity-entry.social .feed-quote{border-left-color:#c18bb6;background:linear-gradient(90deg,#30243b,#1b2732);color:#e4d4e6}
+.activity-entry.social .feed-kind{color:#d5a4d0}
+.activity-entry.social .feed-avatar{background:linear-gradient(145deg,#654b78,#34405b);color:#f0dafa}

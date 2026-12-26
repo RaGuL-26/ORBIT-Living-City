@@ -199,3 +199,86 @@ def test_activity_feed_city_filter_returns_only_city_moments(city):
     result = asyncio.run(city.get_agent_logs(limit=20, category="CITY"))
     assert result["items"]
     assert all(item["category"] == "CITY" for item in result["items"])
+
+
+def test_social_exchange_requires_both_people_and_alternating_dialogue(city):
+    a = city.get_person(1)
+    b = city.get_person(2)
+    raw = json.dumps({
+        "topic": "A difficult promotion decision",
+        "tone": "thoughtful but tense",
+        "lines": [
+            {"speaker_id": 1, "text": "I was offered the role, but it means moving away."},
+            {"speaker_id": 2, "text": "You have talked about wanting that chance for years."},
+            {"speaker_id": 1, "text": "I know. I am worried about leaving my mother alone."},
+            {"speaker_id": 2, "text": "Could you try it for a year before deciding?"},
+        ],
+        "a_trust_delta": 2,
+        "b_trust_delta": 1,
+        "a_happiness_delta": 1,
+        "b_happiness_delta": 0,
+        "a_memory": "Kavin listened when I spoke about my mother and the promotion.",
+        "b_memory": "Mira is torn between a promotion and caring for her mother.",
+        "outcome": "Mira decided to think about a temporary move.",
+    })
+    result = city.normalize_social_exchange(raw, a, b)
+    assert len(result["lines"]) == 4
+    assert result["lines"][0]["speaker_id"] == 1
+    assert result["topic"] == "A difficult promotion decision"
+
+
+def test_autonomous_conversation_is_model_generated_and_saved_for_both_people(city, monkeypatch):
+    a = city.get_person(1)
+    b = city.get_person(2)
+    a.update(state="social", position=[500,350], last_conversation_tick=-9999, conversation_count=0)
+    b.update(state="social", position=[510,350], last_conversation_tick=-9999, conversation_count=0)
+    with city.connect_db() as conn:
+        city.save_person(conn,a)
+        city.save_person(conn,b)
+        conn.commit()
+    raw = json.dumps({
+        "topic": "An unexpected job offer",
+        "tone": "warm and reflective",
+        "lines": [
+            {"speaker_id": 1, "text": "The hospital offered me a night shift."},
+            {"speaker_id": 2, "text": "That is good news, but when will you rest?"},
+            {"speaker_id": 1, "text": "I need the money. I might try it for a month."},
+            {"speaker_id": 2, "text": "Then promise you will not ignore your health."},
+        ],
+        "a_trust_delta": 3,"b_trust_delta": 2,
+        "a_happiness_delta": 1,"b_happiness_delta": 1,
+        "a_memory": "I told Kavin about the night shift offer.",
+        "b_memory": "I encouraged Mira to balance money and rest.",
+        "outcome": "They agreed to check in after the first week.",
+    })
+    async def fake_generate(*args, **kwargs):
+        assert kwargs["temperature"] > .5
+        return raw
+    monkeypatch.setattr(city, "generate_model_text", fake_generate)
+    city.world["tick_count"] = 100
+    result = asyncio.run(city.create_autonomous_conversation(1,2))
+    assert result is True
+    saved_a, saved_b = city.get_person(1), city.get_person(2)
+    assert saved_a["conversation_count"] == 1
+    assert saved_b["conversation_count"] == 1
+    assert "night shift offer" in saved_a["memories"][-1]["text"]
+    assert "balance money and rest" in saved_b["memories"][-1]["text"]
+    history = asyncio.run(city.get_recent_conversations())
+    assert history[0]["topic"] == "An unexpected job offer"
+    assert len(history[0]["transcript"]) == 4
+
+
+def test_social_scheduler_does_not_run_without_ollama(city):
+    city.world["model_available"] = False
+    city.world["tick_count"] = city.SOCIAL_INTERVAL_TICKS
+    assert asyncio.run(city.maybe_run_autonomous_conversation()) is False
+
+
+def test_social_engine_includes_personality_and_memories_in_prompt(city):
+    a,b=city.get_person(1),city.get_person(2)
+    a["memories"]=[{"text":"I am considering a move to another city."}]
+    prompt=city.build_social_exchange_prompt(a,b,[],["MARKET: A new cafe opened."])
+    assert a["name"] in prompt and b["name"] in prompt
+    assert "considering a move" in prompt
+    assert "A new cafe opened" in prompt
+    assert "no fixed conversation categories" in prompt.lower()

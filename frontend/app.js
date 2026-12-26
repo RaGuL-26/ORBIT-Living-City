@@ -347,7 +347,10 @@ function feedPresentation(item){
  else if(category==="MODEL"&&status==="REQUEST"){bucket="model";label="THINKING";icon="◌";title=name;message=name+" is thinking through their next move.";quote="";}
  else if(category==="MODEL"&&status==="ERROR"){bucket="model";label="MODEL ISSUE";icon="!";title=name;quote="";}
  else if(category==="CHAT"&&status==="REQUEST"){bucket="social";label="CONVERSATION";icon="↗";title=name;message="A conversation with "+name+" has started.";quote="";}
- else if(category==="CHAT"&&status==="SUCCESS"){bucket="social";label="SOMEONE SAID";icon="“";title=name;message=name+" replied to the observer.";}
+ else if(category==="CHAT"&&status==="SUCCESS"){bucket="social";label="OBSERVER CHAT";icon="“";title=name;message=name+" replied to the observer.";}
+ else if(category==="SOCIAL"&&status==="REQUEST"){bucket="social";label="STARTED TALKING";icon="↗";title=name;quote="";}
+ else if(category==="SOCIAL"&&status==="SUCCESS"){bucket="social";label="LIVE CONVERSATION";icon="“";title=name;}
+ else if(category==="SOCIAL"&&status==="ERROR"){bucket="social";label="CONVERSATION FAILED";icon="!";title=name;quote="";}
  else if(category==="CHAT"&&status==="ERROR"){bucket="social";label="CONVERSATION ISSUE";icon="!";title=name;quote="";}
  else if(category==="OLLAMA"){bucket="model";label=status==="ONLINE"?"LOCAL MODEL ONLINE":"LOCAL MODEL OFFLINE";icon=status==="ONLINE"?"●":"!";title="ORBIT BRAIN";quote="";}
  else if(category==="CITY"){bucket="system";label="CITY MOMENT";icon="✦";title="ORBIT CITY";quote="";}
