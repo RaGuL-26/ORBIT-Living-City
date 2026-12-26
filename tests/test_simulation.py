@@ -121,7 +121,8 @@ def test_agent_activity_logs_are_persisted_and_summarized(city):
 
     assert len(result["items"]) == 3  # Two agent logs plus the seeded city welcome event.
     assert result["summary"]["total"] == 3
-    assert result["summary"]["requests"] == 1
+    # A log saying MODEL/REQUEST is only a scheduled turn; it is not an Ollama HTTP call.
+    assert result["summary"]["requests"] == 0
     assert result["summary"]["decisions"] == 1
     assert result["items"][0]["detail"] == "I should check on my neighbour."
     assert any(item["category"] == "CITY" for item in result["items"])
