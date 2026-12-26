@@ -514,6 +514,8 @@ def test_homicide_reduces_living_population_and_preserves_victim_record(city, mo
     for person in people:
         person["position"] = [1000, 700]
         person["destination"] = [1000, 700]
+        person["case_open"] = True
+    # Make only this suspect and victim eligible; the rest of the town is not part of the incident.
     suspect.update(position=[500, 350], state="social", crime_cooldown_tick=0, case_open=False)
     victim.update(position=[505, 350], state="social", case_open=False)
     city.world["tick_count"] = 60
