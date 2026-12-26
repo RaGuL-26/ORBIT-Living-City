@@ -173,6 +173,53 @@ def test_generate_model_text_disables_thinking_in_ollama_chat(city, monkeypatch)
     assert captured["payload"]["think"] is False
     assert captured["payload"]["format"] == "json"
     assert captured["payload"]["stream"] is False
+    with city.connect_db() as conn:
+        request=conn.execute("SELECT status,http_status,model,request_kind FROM model_requests ORDER BY id DESC LIMIT 1").fetchone()
+    assert request["status"] == "completed"
+    assert request["http_status"] == 200
+    assert request["model"] == city.OLLAMA_MODEL
+    assert request["request_kind"] == "model"
+
+
+def test_model_request_status_transitions_from_queued_to_sent_to_completed(city):
+    request_id=city.create_model_request("resident_decision",7,"Arjun Patel")
+    with city.connect_db() as conn:
+        queued=conn.execute("SELECT status,sent_at FROM model_requests WHERE id=?",(request_id,)).fetchone()
+    assert queued["status"] == "queued"
+    assert queued["sent_at"] is None
+
+    city.mark_model_request_sent(request_id,125)
+    with city.connect_db() as conn:
+        running=conn.execute("SELECT status,queue_ms,sent_at FROM model_requests WHERE id=?",(request_id,)).fetchone()
+    assert running["status"] == "running"
+    assert running["queue_ms"] == 125
+    assert running["sent_at"]
+
+    city.finish_model_request(request_id,"completed",840,http_status=200,prompt_tokens=70,generated_tokens=18,done_reason="stop")
+    with city.connect_db() as conn:
+        completed=conn.execute("SELECT status,inference_ms,http_status,prompt_tokens,generated_tokens,done_reason FROM model_requests WHERE id=?",(request_id,)).fetchone()
+    assert completed["status"] == "completed"
+    assert completed["inference_ms"] == 840
+    assert completed["http_status"] == 200
+    assert completed["prompt_tokens"] == 70
+    assert completed["generated_tokens"] == 18
+    assert completed["done_reason"] == "stop"
+
+
+def test_abandoned_model_requests_are_marked_failed_on_restart(city):
+    request_id=city.create_model_request("observer_chat",8,"Mira Iyer")
+    city.mark_model_request_sent(request_id,0)
+    with city.connect_db() as conn:
+        conn.execute("UPDATE model_requests SET status='queued',sent_at=NULL WHERE id=?",(request_id,))
+        conn.commit()
+        conn.execute(
+            "UPDATE model_requests SET status='failed',finished_at=?,error=COALESCE(error,?) WHERE status IN ('queued','running')",
+            ("2026-12-26T00:00:00+00:00","ORBIT restarted before this request finished; it was not resumed."),
+        )
+        conn.commit()
+        result=conn.execute("SELECT status,error FROM model_requests WHERE id=?",(request_id,)).fetchone()
+    assert result["status"] == "failed"
+    assert "restarted" in result["error"]
 
 
 def test_activity_feed_includes_city_events_without_duplicating_ai_and_chat(city):
